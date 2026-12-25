@@ -35,10 +35,13 @@ export function dayIndexFromClientX(
     "[data-day-column-body]"
   );
   if (cols.length === orderedDays.length) {
-    for (let i = 0; i < cols.length; i++) {
-      // The last column absorbs anything past its right edge, and the first
+    const rects = Array.from(cols, (col) => col.getBoundingClientRect());
+    // Right-to-left pages lay the columns out in reverse.
+    const reversed = rects[0].left > rects[rects.length - 1].left;
+    for (let i = 0; i < rects.length; i++) {
+      // The last column absorbs anything past its far edge, and the first
       // absorbs anything before it, so the pointer always resolves to a day.
-      if (clientX < cols[i].getBoundingClientRect().right)
+      if (reversed ? clientX >= rects[i].left : clientX < rects[i].right)
         return orderedDays[i];
     }
     return orderedDays[orderedDays.length - 1];
@@ -258,13 +261,17 @@ export function formatClockIntl(
 }
 
 /**
- * Formats a duration in minutes as a human-readable hours label (e.g. "1.5h").
+ * Formats a duration for display: "45m", "1.5h", "1h 15m".
+ *
+ * Decimals are used for half hours only. Rounding anything else to a tenth of
+ * an hour misstates it, showing 15 minutes as "0.3h".
  * @param durationMinutes - Duration in minutes.
  */
 export function formatDurationLabel(durationMinutes: number): string {
-  const hours = durationMinutes / 60;
-  const rounded = Math.round(hours * 10) / 10;
-  return `${rounded}h`;
+  if (durationMinutes % 30 === 0) return `${durationMinutes / 60}h`;
+  const hours = Math.floor(durationMinutes / 60);
+  const minutes = Math.round(durationMinutes % 60);
+  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
 /**
@@ -346,55 +353,53 @@ function sameSlot(a: AvailabilitySlot, b: AvailabilitySlot): boolean {
 }
 
 /**
- * Merges slots on the same day that touch or overlap into single slots.
- * Keeps the id of the earliest slot in each merged group.
+ * Merges each edited slot with the slots it now touches or overlaps on its day.
+ *
+ * Only edited slots are considered, so an edit never rewrites slots elsewhere,
+ * including ones the user cannot see or change. A merge that would exceed
+ * `maxMinutes` is skipped and the slots stay side by side.
+ *
+ * The merged slot keeps the fields and id of whichever started earliest.
+ * Untouched slots keep their identity and order.
  */
 export function mergeAdjacentSlots(
-  slots: AvailabilitySlot[]
+  slots: AvailabilitySlot[],
+  editedIds: Iterable<number | string>,
+  maxMinutes: number = Number.POSITIVE_INFINITY
 ): AvailabilitySlot[] {
-  const byDay = new Map<DayOfWeek, AvailabilitySlot[]>();
-  for (const s of slots) {
-    let list = byDay.get(s.dayOfWeek);
-    if (!list) {
-      list = [];
-      byDay.set(s.dayOfWeek, list);
+  let result = slots;
+
+  for (const id of editedIds) {
+    // Absent if an earlier edited slot has already absorbed this one.
+    let current = result.find((s) => s.id === id);
+    while (current) {
+      const slot: AvailabilitySlot = current;
+      const start = hhmmToMinutes(slot.startTime);
+      const end = hhmmToMinutes(slot.endTime);
+
+      const neighbour = result.find((s) => {
+        if (s === slot || s.dayOfWeek !== slot.dayOfWeek) return false;
+        const sStart = hhmmToMinutes(s.startTime);
+        const sEnd = hhmmToMinutes(s.endTime);
+        if (sStart > end || start > sEnd) return false;
+        return Math.max(end, sEnd) - Math.min(start, sStart) <= maxMinutes;
+      });
+      if (!neighbour) break;
+
+      const nStart = hhmmToMinutes(neighbour.startTime);
+      const nEnd = hhmmToMinutes(neighbour.endTime);
+      const [first, second] =
+        nStart < start ? [neighbour, slot] : [slot, neighbour];
+      const merged: AvailabilitySlot = {
+        ...first,
+        startTime: minutesToHHmm(Math.min(start, nStart)),
+        endTime: minutesToHHmm(Math.max(end, nEnd)),
+      };
+      result = result
+        .filter((s) => s !== second)
+        .map((s) => (s === first ? merged : s));
+      current = merged;
     }
-    list.push(s);
-  }
-
-  const result: AvailabilitySlot[] = [];
-  for (const daySlots of byDay.values()) {
-    daySlots.sort(
-      (a, b) => hhmmToMinutes(a.startTime) - hhmmToMinutes(b.startTime)
-    );
-    let current = daySlots[0];
-    let curStart = hhmmToMinutes(current.startTime);
-    let curEnd = hhmmToMinutes(current.endTime);
-
-    for (let i = 1; i < daySlots.length; i++) {
-      const next = daySlots[i];
-      const nextStart = hhmmToMinutes(next.startTime);
-      const nextEnd = hhmmToMinutes(next.endTime);
-
-      if (nextStart <= curEnd) {
-        // Touching or overlapping — merge
-        curEnd = Math.max(curEnd, nextEnd);
-      } else {
-        result.push({
-          ...current,
-          startTime: minutesToHHmm(curStart),
-          endTime: minutesToHHmm(curEnd),
-        });
-        current = next;
-        curStart = nextStart;
-        curEnd = nextEnd;
-      }
-    }
-    result.push({
-      ...current,
-      startTime: minutesToHHmm(curStart),
-      endTime: minutesToHHmm(curEnd),
-    });
   }
   return result;
 }

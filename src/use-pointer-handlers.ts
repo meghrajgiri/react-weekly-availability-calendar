@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { CSSProperties } from "react";
+
 import type {
   AvailabilitySlot,
   DayOfWeek,
   CreateDrag,
   MoveDrag,
   ResizeDrag,
-  SnapMinutes,
 } from "./types";
 
 import { startPointerGesture, trackPointerGesture } from "./pointer-gesture";
@@ -15,14 +16,45 @@ import {
   dayIndexFromClientX,
   daysBetween,
   hhmmToMinutes,
-  mergeAdjacentSlots,
   minutesToHHmm,
   newTempAvailabilitySlotId,
-  snapMinutesDown,
 } from "./utils";
 
 /** Pointer displacement below which a slot pointerdown→up is treated as a click. */
 const CLICK_MOVEMENT_THRESHOLD_PX = 4;
+
+/** Controls a consumer might render inside a slot, which must stay usable. */
+const INTERACTIVE_CONTENT =
+  "button, a[href], input, select, textarea, [contenteditable]";
+
+/**
+ * Reads the theme off a slot for its drag ghost.
+ *
+ * The ghost is portaled to `document.body`, outside the element the theme's
+ * custom properties are set on, so it would otherwise fall back to defaults.
+ */
+function readGhostStyle(slotEl: HTMLElement): CSSProperties {
+  const computed = getComputedStyle(slotEl);
+  const style: Record<string, string> = { fontFamily: computed.fontFamily };
+  for (const name of [
+    "--ac-accent",
+    "--ac-accent-fg",
+    "--ac-border",
+    "--ac-slot-border",
+    "--ac-shadow",
+  ]) {
+    const value = computed.getPropertyValue(name);
+    if (value) style[name] = value;
+  }
+  return style as CSSProperties;
+}
+
+/** Whether the pointer has travelled too far for the press to be a click. */
+function movedBeyondClick(from: { x: number; y: number }, to: PointerEvent) {
+  const dx = to.clientX - from.x;
+  const dy = to.clientY - from.y;
+  return dx * dx + dy * dy > CLICK_MOVEMENT_THRESHOLD_PX ** 2;
+}
 
 /** Parameters for the pointer handlers hook. */
 interface UseAvailabilityCalendarPointerHandlersParams {
@@ -34,14 +66,16 @@ interface UseAvailabilityCalendarPointerHandlersParams {
   disabledDays: ReadonlySet<DayOfWeek>;
   minSlotMinutes: number;
   maxSlotMinutes: number;
-  snapMinutes: SnapMinutes;
   rowHeight: number;
   totalRows: number;
   orderedDays: DayOfWeek[];
   rowToMinutes: (rowIndex: number) => number;
   clientYToRow: (clientY: number, columnEl: HTMLElement) => number;
-  /** Emits an edit along with the state it replaced, for the change delta. */
-  emitChange: (previous: AvailabilitySlot[], next: AvailabilitySlot[]) => void;
+  /** Reports an edit, naming the slots it changed directly. */
+  emitChange: (
+    next: AvailabilitySlot[],
+    editedIds: (number | string)[]
+  ) => void;
   onSlotClick?: (
     slot: AvailabilitySlot,
     event: PointerEvent | KeyboardEvent
@@ -72,7 +106,6 @@ export function useAvailabilityCalendarPointerHandlers({
   disabledDays,
   minSlotMinutes,
   maxSlotMinutes,
-  snapMinutes,
   rowHeight,
   totalRows,
   orderedDays,
@@ -214,10 +247,10 @@ export function useAvailabilityCalendarPointerHandlers({
             }
 
             if (created.length > 0) {
-              const prev = slotsRef.current;
-              const next = mergeAdjacentSlots([...prev, ...created]);
-              slotsRef.current = next;
-              emitChange(prev, next);
+              emitChange(
+                [...slotsRef.current, ...created],
+                created.map((s) => s.id)
+              );
             }
           }
           endDrag();
@@ -249,23 +282,37 @@ export function useAvailabilityCalendarPointerHandlers({
 
   const handleResizePointerDown = useCallback(
     (slot: AvailabilitySlot, edge: "start" | "end", e: React.PointerEvent) => {
-      if (readOnly) return;
+      if (readOnly || disabledDays.has(slot.dayOfWeek)) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       e.stopPropagation();
       e.preventDefault();
-      const col = (e.currentTarget as HTMLElement).closest(
-        "[data-day-column-body]"
-      ) as HTMLElement | null;
-      if (!col) return;
+      const handle = e.currentTarget as HTMLElement;
+      const col = handle.closest<HTMLElement>("[data-day-column-body]");
+      const slotEl = handle.closest<HTMLElement>("[data-availability-block]");
+      if (!col || !slotEl) return;
 
       const pointerId = e.pointerId;
+      const pressedAt = { x: e.clientX, y: e.clientY };
+      const slotRect = slotEl.getBoundingClientRect();
+      // Where the edge sits in the column, and how far from it the press was.
+      // A handle can be taller than a row, so without the second the edge would
+      // jump to the pointer as soon as it moved.
+      const edgeTop =
+        (edge === "start" ? slotRect.top : slotRect.bottom) -
+        col.getBoundingClientRect().top;
+      const grabOffset =
+        edgeTop - (e.clientY - col.getBoundingClientRect().top);
+
+      const originalStartM = hhmmToMinutes(slot.startTime);
+      const originalEndM = hhmmToMinutes(slot.endTime);
 
       const begin = () => {
         lockCalendarTouchScroll();
+        let didMove = false;
+        // Reported on release rather than on every move, so one drag is one
+        // change for the consumer and one step to undo.
+        let draft = { startTime: slot.startTime, endTime: slot.endTime };
 
-        // Tracks whether the gesture actually changed anything, so a stray
-        // press on a handle does not trigger a merge of untouched slots.
-        let didResize = false;
         try {
           col.setPointerCapture(pointerId);
         } catch {}
@@ -274,6 +321,7 @@ export function useAvailabilityCalendarPointerHandlers({
           kind: "resize",
           slotId: slot.id,
           edge,
+          ...draft,
           dayOfWeek: slot.dayOfWeek,
           pointerId,
           columnEl: col,
@@ -290,88 +338,95 @@ export function useAvailabilityCalendarPointerHandlers({
 
         const onMove = (ev: PointerEvent) => {
           ev.preventDefault();
-          const row = clientYToRow(ev.clientY, col);
-          const prev = slotsRef.current;
-          const current = prev.find((s) => s.id === slot.id);
-          if (!current) return;
-          let startM = hhmmToMinutes(current.startTime);
-          let endM = hhmmToMinutes(current.endTime);
+          if (movedBeyondClick(pressedAt, ev)) didMove = true;
 
-          if (edge === "start") {
-            let newStart = snapMinutesDown(
-              rowToMinutes(row),
-              snapMinutes,
-              startMinutes
-            );
-            newStart = Math.max(
+          const target =
+            ev.clientY - col.getBoundingClientRect().top + grabOffset;
+          let startM = originalStartM;
+          let endM = originalEndM;
+          // Under half a row leaves the edge exactly where it was, even when
+          // the slot does not line up with the grid.
+          if (Math.abs(target - edgeTop) >= rowHeight / 2) {
+            const boundary = Math.max(
               startMinutes,
-              Math.min(newStart, endM - snapMinutes)
+              Math.min(endMinutes, rowToMinutes(Math.round(target / rowHeight)))
             );
-            if (!canPlaceRef.current(slot.dayOfWeek, newStart, endM, slot.id)) {
+            if (edge === "start") {
+              startM = Math.max(
+                endM - maxSlotMinutes,
+                Math.min(boundary, endM - minSlotMinutes)
+              );
+            } else {
+              endM = Math.min(
+                startM + maxSlotMinutes,
+                Math.max(boundary, startM + minSlotMinutes)
+              );
+            }
+            if (!canPlaceRef.current(slot.dayOfWeek, startM, endM, slot.id)) {
               return;
             }
-            startM = newStart;
-          } else {
-            // `rowToMinutes` already returns a multiple of `snapMinutes`, so no
-            // further snapping is needed here.
-            let newEnd = rowToMinutes(row + 1);
-            newEnd = Math.min(endMinutes, newEnd);
-            newEnd = Math.max(newEnd, startM + snapMinutes);
-            newEnd = Math.min(endMinutes, newEnd);
-            if (!canPlaceRef.current(slot.dayOfWeek, startM, newEnd, slot.id)) {
-              return;
-            }
-            endM = newEnd;
           }
 
-          // Deliberately NOT merged here. Merging mid-drag can fold this slot
-          // into an adjacent one, and the merge keeps only the earliest slot's
-          // id — so the id this gesture is tracking would disappear and every
-          // subsequent pointermove would fail to find its subject, freezing the
-          // drag. Merging happens once, on pointerup.
-          const next = prev.map((s) =>
-            s.id === slot.id
-              ? {
-                  ...s,
-                  startTime: minutesToHHmm(startM),
-                  endTime: minutesToHHmm(endM),
-                }
-              : s
+          const next = {
+            startTime: minutesToHHmm(startM),
+            endTime: minutesToHHmm(endM),
+          };
+          if (
+            next.startTime === draft.startTime &&
+            next.endTime === draft.endTime
+          ) {
+            return;
+          }
+          draft = next;
+          setDrag((prev) =>
+            prev?.kind === "resize" && prev.pointerId === pointerId
+              ? { ...prev, ...next }
+              : prev
           );
-          didResize = true;
-          slotsRef.current = next;
-          emitChange(prev, next);
         };
 
-        const onUp = () => {
-          if (didResize) {
-            const beforeMerge = slotsRef.current;
-            const merged = mergeAdjacentSlots(beforeMerge);
-            slotsRef.current = merged;
-            emitChange(beforeMerge, merged);
-          }
+        const onUp = (ev: PointerEvent) => {
           endResize();
+          if (!didMove) {
+            // The handles cover much of a short slot, so a click that lands on
+            // one is still a click on the slot.
+            onSlotClickRef.current?.(slot, ev);
+            return;
+          }
+          if (
+            hhmmToMinutes(draft.startTime) === originalStartM &&
+            hhmmToMinutes(draft.endTime) === originalEndM
+          ) {
+            return;
+          }
+          emitChange(
+            slotsRef.current.map((s) =>
+              s.id === slot.id ? { ...s, ...draft } : s
+            ),
+            [slot.id]
+          );
         };
 
-        // Resizing emits as it goes, so there is nothing to discard on a cancel:
-        // settle what the user already sees.
-        return { onMove, onEnd: onUp, onCancel: onUp };
+        return { onMove, onEnd: onUp, onCancel: endResize };
       };
 
       stopGestureRef.current = startPointerGesture(e, begin);
     },
     [
       readOnly,
+      disabledDays,
       startMinutes,
       endMinutes,
-      clientYToRow,
+      minSlotMinutes,
+      maxSlotMinutes,
+      rowHeight,
       rowToMinutes,
-      snapMinutes,
       emitChange,
       lockCalendarTouchScroll,
       unlockCalendarTouchScroll,
       canPlaceRef,
       slotsRef,
+      onSlotClickRef,
     ]
   );
 
@@ -379,8 +434,8 @@ export function useAvailabilityCalendarPointerHandlers({
     (slot: AvailabilitySlot, e: React.PointerEvent<HTMLDivElement>) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
 
-      if (readOnly) {
-        // Read-only calendars still surface clicks so consumers can open
+      if (readOnly || disabledDays.has(slot.dayOfWeek)) {
+        // Slots that cannot be edited still surface clicks so consumers can open
         // detail modals or inspect the slot. We use the same
         // pointerup + movement-threshold pattern as the drag path so a
         // touch-scroll over a slot on mobile does not accidentally fire
@@ -388,18 +443,12 @@ export function useAvailabilityCalendarPointerHandlers({
         if (!onSlotClickRef.current) return;
 
         const pointerId = e.pointerId;
-        const pointerDownClientX = e.clientX;
-        const pointerDownClientY = e.clientY;
+        const pressedAt = { x: e.clientX, y: e.clientY };
         let didMove = false;
 
         stopGestureRef.current = trackPointerGesture(pointerId, {
           onMove: (ev) => {
-            if (didMove) return;
-            const dx = ev.clientX - pointerDownClientX;
-            const dy = ev.clientY - pointerDownClientY;
-            if (dx * dx + dy * dy > CLICK_MOVEMENT_THRESHOLD_PX ** 2) {
-              didMove = true;
-            }
+            if (movedBeyondClick(pressedAt, ev)) didMove = true;
           },
           onEnd: (ev) => {
             if (!didMove && onSlotClickRef.current) {
@@ -412,7 +461,7 @@ export function useAvailabilityCalendarPointerHandlers({
 
       const raw = e.target;
       if (!(raw instanceof Element)) return;
-      if (raw.closest("button")) return;
+      if (raw.closest(INTERACTIVE_CONTENT)) return;
       if (raw.closest("[data-slot-resize]")) return;
 
       e.preventDefault();
@@ -431,8 +480,8 @@ export function useAvailabilityCalendarPointerHandlers({
       const pointerId = e.pointerId;
       const initialStartM = hhmmToMinutes(slot.startTime);
       const initialEndM = hhmmToMinutes(slot.endTime);
-      const pointerDownClientX = e.clientX;
-      const pointerDownClientY = e.clientY;
+      const pressedAt = { x: e.clientX, y: e.clientY };
+      const initialTop = slotRect.top - col.getBoundingClientRect().top;
 
       const begin = () => {
         lockCalendarTouchScroll();
@@ -442,14 +491,8 @@ export function useAvailabilityCalendarPointerHandlers({
           col.setPointerCapture(pointerId);
         } catch {}
 
-        movePendingPointerRef.current = {
-          x: pointerDownClientX,
-          y: pointerDownClientY,
-        };
-        setMovePointerWorld({
-          x: pointerDownClientX,
-          y: pointerDownClientY,
-        });
+        movePendingPointerRef.current = pressedAt;
+        setMovePointerWorld(pressedAt);
 
         setDrag({
           kind: "move",
@@ -463,6 +506,7 @@ export function useAvailabilityCalendarPointerHandlers({
           grabOffsetY,
           widthPx: slotRect.width,
           heightPx: slotRect.height,
+          ghostStyle: readGhostStyle(slotEl),
         });
 
         // Scoped to this calendar's own grid: a document-wide query would also
@@ -527,14 +571,22 @@ export function useAvailabilityCalendarPointerHandlers({
           const newDay = dayIndexFromClientX(clientX, grid, orderedDays);
           const dur = initialEndM - initialStartM;
 
-          const desiredSlotTop = clientY - grabOffsetY;
-          let row = Math.floor((desiredSlotTop - bodyTop) / rowHeight);
-          row = Math.max(0, Math.min(totalRows - 1, row));
+          const top = clientY - grabOffsetY - bodyTop;
 
           const gridRange = endMinutes - startMinutes;
           const clampedDur = Math.min(dur, gridRange);
 
-          let newStartM = rowToMinutes(row);
+          // Under half a row keeps the exact time, so moving a slot sideways
+          // does not also shift it, even one that is off the grid.
+          let newStartM =
+            Math.abs(top - initialTop) < rowHeight / 2
+              ? initialStartM
+              : rowToMinutes(
+                  Math.max(
+                    0,
+                    Math.min(totalRows - 1, Math.round(top / rowHeight))
+                  )
+                );
           let newEndM = newStartM + clampedDur;
 
           if (newEndM > endMinutes) {
@@ -550,9 +602,8 @@ export function useAvailabilityCalendarPointerHandlers({
             return;
           }
 
-          const prev = slotsRef.current;
-          const next = mergeAdjacentSlots(
-            prev.map((s) =>
+          emitChange(
+            slotsRef.current.map((s) =>
               s.id === slot.id
                 ? {
                     ...s,
@@ -561,21 +612,14 @@ export function useAvailabilityCalendarPointerHandlers({
                     endTime: minutesToHHmm(newEndM),
                   }
                 : s
-            )
+            ),
+            [slot.id]
           );
-          slotsRef.current = next;
-          emitChange(prev, next);
         };
 
         const onMove = (ev: PointerEvent) => {
           ev.preventDefault();
-          if (!didMove) {
-            const dx = ev.clientX - pointerDownClientX;
-            const dy = ev.clientY - pointerDownClientY;
-            if (dx * dx + dy * dy > CLICK_MOVEMENT_THRESHOLD_PX ** 2) {
-              didMove = true;
-            }
-          }
+          if (movedBeyondClick(pressedAt, ev)) didMove = true;
           scheduleGhostPosition(ev.clientX, ev.clientY);
         };
 
@@ -601,6 +645,7 @@ export function useAvailabilityCalendarPointerHandlers({
     },
     [
       readOnly,
+      disabledDays,
       startMinutes,
       endMinutes,
       emitChange,

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   describeSlot,
@@ -7,11 +7,7 @@ import {
   shiftSlotDay,
   shiftSlotTime,
 } from "./keyboard";
-import {
-  hhmmToMinutes,
-  mergeAdjacentSlots,
-  newTempAvailabilitySlotId,
-} from "./utils";
+import { hhmmToMinutes, newTempAvailabilitySlotId } from "./utils";
 
 import type { GridBounds } from "./keyboard";
 import type { AvailabilitySlot, BlockedSlot, DayOfWeek } from "./types";
@@ -33,7 +29,10 @@ interface UseKeyboardHandlersParams {
   formatDayLabel: (day: DayOfWeek) => string;
   slots: AvailabilitySlot[];
   blockedSlots: BlockedSlot[];
-  emitChange: (previous: AvailabilitySlot[], next: AvailabilitySlot[]) => void;
+  emitChange: (
+    next: AvailabilitySlot[],
+    editedIds: (number | string)[]
+  ) => void;
   canPlaceRef: {
     current: (
       day: number,
@@ -42,6 +41,14 @@ interface UseKeyboardHandlersParams {
       excludeId?: number | string
     ) => boolean;
   };
+  daysGridRef: { current: HTMLDivElement | null };
+}
+
+/** Where focus should land once an edit has removed the focused element. */
+interface FocusTarget {
+  dayOfWeek: DayOfWeek;
+  /** Focus the slot covering this minute, or the nearest one on the day. */
+  minutes: number;
 }
 
 /**
@@ -71,6 +78,7 @@ export function useAvailabilityCalendarKeyboard({
   blockedSlots,
   emitChange,
   canPlaceRef,
+  daysGridRef,
 }: UseKeyboardHandlersParams) {
   // Announced politely so a screen reader reports the result of each edit;
   // without it, keyboard changes are completely silent.
@@ -98,11 +106,69 @@ export function useAvailabilityCalendarKeyboard({
   );
 
   const commit = useCallback(
-    (next: AvailabilitySlot[], message: string) => {
-      emitChange(slots, mergeAdjacentSlots(next));
+    (
+      next: AvailabilitySlot[],
+      editedIds: (number | string)[],
+      message: string
+    ) => {
+      emitChange(next, editedIds);
       setAnnouncement(message);
     },
-    [emitChange, slots, setAnnouncement]
+    [emitChange, setAnnouncement]
+  );
+
+  // Changing a slot's day mounts it in another column, and removing or merging
+  // it unmounts it, all of which drop focus to the body. Without this a
+  // keyboard user would have to tab back in after every such edit.
+  const focusTargetRef = useRef<FocusTarget | null>(null);
+  useEffect(() => {
+    const target = focusTargetRef.current;
+    focusTargetRef.current = null;
+    if (!target) return;
+    const focused = document.activeElement;
+    if (focused && focused !== document.body) return;
+
+    const column = daysGridRef.current?.querySelectorAll<HTMLElement>(
+      "[data-day-column-body]"
+    )[orderedDays.indexOf(target.dayOfWeek)];
+    if (!column) return;
+
+    let nearest: HTMLElement | null = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    for (const el of column.querySelectorAll<HTMLElement>(
+      "[data-availability-block]"
+    )) {
+      const start = Number(el.dataset.startMinutes);
+      const end = Number(el.dataset.endMinutes);
+      const distance = Math.max(
+        start - target.minutes,
+        target.minutes - end,
+        0
+      );
+      if (distance < nearestDistance) {
+        nearest = el;
+        nearestDistance = distance;
+      }
+    }
+    (nearest ?? column.querySelector<HTMLElement>("[data-add-slot]"))?.focus();
+  }, [slots, orderedDays, daysGridRef]);
+
+  const removeSlot = useCallback(
+    (slot: AvailabilitySlot, restoreFocus: boolean) => {
+      if (readOnly) return;
+      if (restoreFocus) {
+        focusTargetRef.current = {
+          dayOfWeek: slot.dayOfWeek,
+          minutes: hhmmToMinutes(slot.startTime),
+        };
+      }
+      commit(
+        slots.filter((s) => s.id !== slot.id),
+        [],
+        "Slot removed"
+      );
+    },
+    [readOnly, slots, commit]
   );
 
   /** Applies a proposed change to one slot, if it fits. */
@@ -119,8 +185,13 @@ export function useAvailabilityCalendarKeyboard({
         setAnnouncement("Blocked — no room there");
         return;
       }
+      focusTargetRef.current = {
+        dayOfWeek: candidate.dayOfWeek,
+        minutes: start,
+      };
       commit(
         slots.map((s) => (s.id === slot.id ? candidate : s)),
+        [slot.id],
         message
       );
     },
@@ -134,6 +205,11 @@ export function useAvailabilityCalendarKeyboard({
   const handleSlotKeyDown = useCallback(
     (slot: AvailabilitySlot, e: React.KeyboardEvent): boolean => {
       if (readOnly) return false;
+      // Keys pressed in a control inside the slot, such as an input from
+      // `renderSlot`, belong to that control.
+      if (e.target !== e.currentTarget) return false;
+      // Leave browser and OS shortcuts alone, such as Alt+Left to go back.
+      if (e.ctrlKey || e.metaKey || e.altKey) return false;
 
       switch (e.key) {
         case "ArrowUp":
@@ -164,7 +240,10 @@ export function useAvailabilityCalendarKeyboard({
         }
         case "ArrowLeft":
         case "ArrowRight": {
-          const dir = e.key === "ArrowRight" ? 1 : -1;
+          // The arrow should move the slot the way it points, and columns run
+          // the other way on right-to-left pages.
+          const rtl = getComputedStyle(e.currentTarget).direction === "rtl";
+          const dir = (e.key === "ArrowRight") === rtl ? -1 : 1;
           const day = shiftSlotDay(slot, dir, orderedDays);
           if (day === null) return true;
           applyToSlot(
@@ -176,10 +255,7 @@ export function useAvailabilityCalendarKeyboard({
         }
         case "Delete":
         case "Backspace": {
-          commit(
-            slots.filter((s) => s.id !== slot.id),
-            "Slot removed"
-          );
+          removeSlot(slot, true);
           return true;
         }
         default:
@@ -193,9 +269,8 @@ export function useAvailabilityCalendarKeyboard({
       minSlotMinutes,
       maxSlotMinutes,
       orderedDays,
-      slots,
       applyToSlot,
-      commit,
+      removeSlot,
       describeRange,
       formatDayLabel,
     ]
@@ -236,8 +311,10 @@ export function useAvailabilityCalendarKeyboard({
         return;
       }
 
+      const id = newTempAvailabilitySlotId();
       commit(
-        [...slots, { id: newTempAvailabilitySlotId(), dayOfWeek, ...range }],
+        [...slots, { id, dayOfWeek, ...range }],
+        [id],
         `Slot added. ${describeSlot(
           formatDayLabel(dayOfWeek),
           formatTime(hhmmToMinutes(range.startTime)),
@@ -261,5 +338,5 @@ export function useAvailabilityCalendarKeyboard({
     ]
   );
 
-  return { handleSlotKeyDown, addSlotToDay, announcement };
+  return { handleSlotKeyDown, addSlotToDay, removeSlot, announcement };
 }

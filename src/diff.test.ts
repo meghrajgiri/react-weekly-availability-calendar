@@ -10,6 +10,13 @@ const s = (
   extra: Partial<AvailabilitySlot> = {}
 ): AvailabilitySlot => ({ id, dayOfWeek: 1, startTime, endTime, ...extra });
 
+/** Merges as if every slot had just been edited. */
+const mergeAll = (slots: AvailabilitySlot[]) =>
+  mergeAdjacentSlots(
+    slots,
+    slots.map((s) => s.id)
+  );
+
 describe("diffSlots", () => {
   it("reports nothing for an unchanged array", () => {
     const slots = [s("a", "09:00", "10:00")];
@@ -60,7 +67,7 @@ describe("diffSlots", () => {
     // The behaviour a consumer most needs told about: two slots become one,
     // the survivor's range grows, and the absorbed id ceases to exist.
     const before = [s("a", "09:00", "10:00"), s("b", "10:00", "11:00")];
-    const after = mergeAdjacentSlots(before);
+    const after = mergeAll(before);
 
     expect(after).toHaveLength(1);
     const d = diffSlots(before, after);

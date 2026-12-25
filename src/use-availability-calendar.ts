@@ -10,7 +10,13 @@ import {
   resolveRowHeight,
 } from "./constants";
 import { getRowTopBorderClassName } from "./row-styles";
-import { daysBetween, diffSlots, formatClock, formatClockIntl } from "./utils";
+import {
+  daysBetween,
+  diffSlots,
+  formatClock,
+  formatClockIntl,
+  mergeAdjacentSlots,
+} from "./utils";
 import { useAvailabilityCalendarPlacement } from "./use-placement";
 import { useAvailabilityCalendarPointerHandlers } from "./use-pointer-handlers";
 import { useAvailabilityCalendarKeyboard } from "./use-keyboard-handlers";
@@ -85,19 +91,6 @@ export function useAvailabilityCalendar({
 
   const orderedDays = useMemo(() => getOrderedDays(startDay), [startDay]);
 
-  /**
-   * Single exit point for every edit. Takes the state before the change so the
-   * delta is computed where it is actually known — the handlers update
-   * `slotsRef` before emitting, so diffing against it afterwards would compare
-   * a value with itself.
-   */
-  const emitChange = useCallback(
-    (previous: AvailabilitySlot[], next: AvailabilitySlot[]) => {
-      onSlotsChange(next, diffSlots(previous, next));
-    },
-    [onSlotsChange]
-  );
-
   const { slotsRef, canPlaceRef } = useAvailabilityCalendarPlacement({
     slots,
     blockedSlots,
@@ -107,6 +100,21 @@ export function useAvailabilityCalendar({
     minSlotMinutes: minDuration,
     maxSlotMinutes: maxDuration,
   });
+
+  /**
+   * Single exit point for every edit. Merges what the edit touched, and stays
+   * quiet when nothing changed, such as a drag that ends where it began.
+   */
+  const emitChange = useCallback(
+    (next: AvailabilitySlot[], editedIds: (number | string)[]) => {
+      const merged = mergeAdjacentSlots(next, editedIds, maxDuration);
+      const changes = diffSlots(slotsRef.current, merged);
+      const { created, updated, removed } = changes;
+      if (created.length + updated.length + removed.length === 0) return;
+      onSlotsChange(merged, changes);
+    },
+    [onSlotsChange, slotsRef, maxDuration]
+  );
 
   const {
     drag,
@@ -125,7 +133,6 @@ export function useAvailabilityCalendar({
     disabledDays: disabledDaySet,
     minSlotMinutes: minDuration,
     maxSlotMinutes: maxDuration,
-    snapMinutes,
     rowHeight,
     totalRows,
     orderedDays,
@@ -147,16 +154,6 @@ export function useAvailabilityCalendar({
     [orderedDays, formatDayLabel]
   );
 
-  const removeSlot = useCallback(
-    (id: number | string) => {
-      if (readOnly) return;
-      const next = slots.filter((s) => s.id !== id);
-      slotsRef.current = next;
-      emitChange(slots, next);
-    },
-    [readOnly, slots, slotsRef, emitChange]
-  );
-
   const formatTime = useCallback(
     (minutes: number) =>
       locale
@@ -165,7 +162,7 @@ export function useAvailabilityCalendar({
     [timeFormat, locale]
   );
 
-  const { handleSlotKeyDown, addSlotToDay, announcement } =
+  const { handleSlotKeyDown, addSlotToDay, removeSlot, announcement } =
     useAvailabilityCalendarKeyboard({
       readOnly,
       snapMinutes,
@@ -180,6 +177,7 @@ export function useAvailabilityCalendar({
       blockedSlots,
       emitChange,
       canPlaceRef,
+      daysGridRef,
     });
 
   const timeLabels = useMemo(() => {
@@ -232,6 +230,15 @@ export function useAvailabilityCalendar({
     [drag, orderedDays, rowHeight]
   );
 
+  // A resize is not reported until it is released, so show it here meanwhile.
+  const displayedSlots = useMemo(() => {
+    if (drag?.kind !== "resize") return slots;
+    const { slotId, startTime, endTime } = drag;
+    return slots.map((s) =>
+      s.id === slotId ? { ...s, startTime, endTime } : s
+    );
+  }, [slots, drag]);
+
   const moveGhostSlot =
     movePointerWorld && drag?.kind === "move"
       ? (slots.find((s) => s.id === drag.slotId) ?? null)
@@ -256,7 +263,7 @@ export function useAvailabilityCalendar({
       slotTooltip,
       blockedSlotTooltip,
       onSlotClick,
-      slots,
+      slots: displayedSlots,
       blockedSlots,
       drag,
       movePointerWorld,
@@ -314,7 +321,7 @@ export function useAvailabilityCalendar({
       rowHeight,
       rowToMinutes,
       rowTopBorderClass,
-      slots,
+      displayedSlots,
       snapMinutes,
       startMinutes,
       timeFormat,

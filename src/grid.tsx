@@ -351,6 +351,8 @@ export function AvailabilityCalendarGrid({
                                 undefined
                               }
                               data-availability-block
+                              data-start-minutes={sm}
+                              data-end-minutes={em}
                               // Focusable whenever it can be acted on: edited,
                               // or activated via onSlotClick in readOnly mode.
                               tabIndex={
@@ -422,7 +424,10 @@ export function AvailabilityCalendarGrid({
                                     )}
                                     aria-label="Remove slot"
                                     onPointerDown={(ev) => ev.stopPropagation()}
-                                    onClick={() => removeSlot(s.id)}
+                                    // `detail` is 0 when the click came from the keyboard.
+                                    onClick={(ev) =>
+                                      removeSlot(s, ev.detail === 0)
+                                    }
                                   >
                                     <XIcon />
                                   </button>

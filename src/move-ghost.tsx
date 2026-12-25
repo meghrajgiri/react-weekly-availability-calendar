@@ -113,6 +113,7 @@ export function AvailabilityCalendarMoveGhost({
             top: ghostTop,
             width: ghostWidthPx,
             height: drag.heightPx,
+            ...drag.ghostStyle,
             ...slotColorVars(moveGhostSlot.color),
           }}
         >

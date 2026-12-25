@@ -26,6 +26,13 @@ const slot = (
   endTime: string
 ): AvailabilitySlot => ({ id, dayOfWeek, startTime, endTime });
 
+/** Merges as if every slot had just been edited. */
+const mergeAll = (slots: AvailabilitySlot[]) =>
+  mergeAdjacentSlots(
+    slots,
+    slots.map((s) => s.id)
+  );
+
 describe("hhmmToMinutes", () => {
   it("parses well-formed times", () => {
     expect(hhmmToMinutes("00:00")).toBe(0);
@@ -111,11 +118,13 @@ describe("formatClock", () => {
 });
 
 describe("formatDurationLabel", () => {
-  it("renders hours to one decimal", () => {
+  it("uses decimals for half hours and minutes for the rest", () => {
     expect(formatDurationLabel(60)).toBe("1h");
     expect(formatDurationLabel(90)).toBe("1.5h");
     expect(formatDurationLabel(30)).toBe("0.5h");
-    expect(formatDurationLabel(10)).toBe("0.2h");
+    expect(formatDurationLabel(10)).toBe("10m");
+    expect(formatDurationLabel(45)).toBe("45m");
+    expect(formatDurationLabel(75)).toBe("1h 15m");
     expect(formatDurationLabel(1440)).toBe("24h");
   });
 });
@@ -141,16 +150,16 @@ describe("overlaps", () => {
 
 describe("mergeAdjacentSlots", () => {
   it("returns an empty array unchanged", () => {
-    expect(mergeAdjacentSlots([])).toEqual([]);
+    expect(mergeAll([])).toEqual([]);
   });
 
   it("leaves non-adjacent slots alone", () => {
     const input = [slot(1, 1, "09:00", "10:00"), slot(2, 1, "11:00", "12:00")];
-    expect(mergeAdjacentSlots(input)).toHaveLength(2);
+    expect(mergeAll(input)).toHaveLength(2);
   });
 
   it("merges touching slots and keeps the earliest id", () => {
-    const merged = mergeAdjacentSlots([
+    const merged = mergeAll([
       slot(1, 1, "09:00", "10:00"),
       slot(2, 1, "10:00", "11:00"),
     ]);
@@ -160,7 +169,7 @@ describe("mergeAdjacentSlots", () => {
   });
 
   it("merges overlapping slots", () => {
-    const merged = mergeAdjacentSlots([
+    const merged = mergeAll([
       slot(1, 1, "09:00", "11:00"),
       slot(2, 1, "10:00", "12:00"),
     ]);
@@ -170,7 +179,7 @@ describe("mergeAdjacentSlots", () => {
   });
 
   it("keeps a fully-contained slot from widening the range", () => {
-    const merged = mergeAdjacentSlots([
+    const merged = mergeAll([
       slot(1, 1, "09:00", "17:00"),
       slot(2, 1, "10:00", "11:00"),
     ]);
@@ -180,7 +189,7 @@ describe("mergeAdjacentSlots", () => {
   });
 
   it("never merges across different days", () => {
-    const merged = mergeAdjacentSlots([
+    const merged = mergeAll([
       slot(1, 1, "09:00", "10:00"),
       slot(2, 2, "10:00", "11:00"),
     ]);
@@ -188,11 +197,11 @@ describe("mergeAdjacentSlots", () => {
   });
 
   it("is order-independent", () => {
-    const forward = mergeAdjacentSlots([
+    const forward = mergeAll([
       slot(1, 1, "09:00", "10:00"),
       slot(2, 1, "10:00", "11:00"),
     ]);
-    const reverse = mergeAdjacentSlots([
+    const reverse = mergeAll([
       slot(2, 1, "10:00", "11:00"),
       slot(1, 1, "09:00", "10:00"),
     ]);
@@ -202,15 +211,14 @@ describe("mergeAdjacentSlots", () => {
   it("does not mutate its input", () => {
     const input = [slot(2, 1, "10:00", "11:00"), slot(1, 1, "09:00", "10:00")];
     const snapshot = structuredClone(input);
-    mergeAdjacentSlots(input);
+    mergeAll(input);
     expect(input).toEqual(snapshot);
   });
 
   it("drops the later slot's id when merging — the cause of bug #1", () => {
-    // Documents today's behaviour: resizing slot 2's start edge onto slot 1
-    // yields a single slot carrying id 1, so a drag tracking id 2 loses its
-    // subject mid-gesture. Fixed by merging only on pointerup.
-    const merged = mergeAdjacentSlots([
+    // Resizing slot 2's start edge onto slot 1 yields a single slot carrying
+    // id 1, so merging mid-drag would lose the slot the drag is tracking.
+    const merged = mergeAll([
       slot(1, 1, "09:00", "10:00"),
       slot(2, 1, "10:00", "11:00"),
     ]);
@@ -224,8 +232,39 @@ describe("mergeAdjacentSlots", () => {
       { ...slot(1, 1, "09:00", "10:00"), note: "keep" },
       { ...slot(2, 1, "10:00", "11:00"), note: "drop" },
     ];
-    const merged = mergeAdjacentSlots(input);
+    const merged = mergeAll(input);
     expect(merged[0]).toMatchObject({ id: 1, note: "keep" });
+  });
+});
+
+describe("mergeAdjacentSlots scope", () => {
+  it("leaves slots the edit did not involve alone, by identity", () => {
+    const input = [
+      slot(1, 1, "09:00", "10:00"),
+      slot(2, 1, "10:00", "11:00"),
+      slot(3, 4, "09:00", "10:00"),
+    ];
+    const merged = mergeAdjacentSlots(input, [3]);
+    expect(merged).toHaveLength(3);
+    merged.forEach((s, i) => expect(s).toBe(input[i]));
+  });
+
+  it("skips a merge that would exceed the limit", () => {
+    const input = [slot(1, 1, "09:00", "11:00"), slot(2, 1, "11:00", "13:00")];
+    expect(mergeAdjacentSlots(input, [2], 120)).toEqual(input);
+    expect(mergeAdjacentSlots(input, [2], 240)).toHaveLength(1);
+  });
+
+  it("joins neighbours on both sides of an edited slot", () => {
+    const merged = mergeAdjacentSlots(
+      [
+        slot(1, 1, "09:00", "10:00"),
+        slot(2, 1, "11:00", "12:00"),
+        slot(3, 1, "10:00", "11:00"),
+      ],
+      [3]
+    );
+    expect(merged).toEqual([slot(1, 1, "09:00", "12:00")]);
   });
 });
 

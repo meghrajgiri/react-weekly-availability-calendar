@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Resizing calls `onSlotsChange` once, when the drag is released, as moving and
+  creating already did. The slot still follows the pointer meanwhile. (#40)
+- Edits that change nothing no longer call `onSlotsChange`. (#40)
+- Durations other than half hours read "45m" or "1h 15m" rather than being
+  rounded to a tenth of an hour, which showed 15 minutes as "0.3h". Custom
+  renderers receive the same text in `durationLabel`. (#43)
+- `darkTheme` uses a deeper slot blue, so its text meets WCAG AA. (#43)
+
+### Fixed
+
+- Undo reverses a resize in one step instead of dozens. (#40)
+- A change the consumer turns down no longer reappears in the next one. (#40)
+- Merging respects `maxSlotMinutes`, and leaves slots the edit did not involve
+  alone. (#40)
+- A slot already outside the duration limits can be moved. (#40)
+- Slots on a disabled day can no longer be dragged off it. (#41)
+- Keyboard focus follows a slot to another day, and moves to a neighbour when
+  one is removed. (#41)
+- Keys pressed in a control rendered by `renderSlot` no longer edit the slot,
+  and browser shortcuts such as Alt+Left are left alone. (#41)
+- Moving and resizing round to the nearest row, so a small wobble no longer
+  shifts the time. Moving a slot sideways keeps its exact time. (#42)
+- Dragging and arrow keys work on right-to-left pages. (#42)
+- `onSlotClick` fires when the click lands on a resize handle. (#42)
+- The drag ghost keeps the calendar's theme and font. (#43)
+- The calendar no longer covers the host page's own layers. (#43)
+- The "Add availability" button is readable in dark themes. (#43)
+
 ## [1.7.0] - 2026-12-25
 
 ### Added

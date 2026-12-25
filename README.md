@@ -76,7 +76,7 @@ The calendar is fully operable without a pointer.
 | ------------ | -------------------------------------------- | ------------------------------------------ |
 | A day column | <kbd>Enter</kbd> / <kbd>Space</kbd>          | Add a slot at the earliest free time       |
 | A slot       | <kbd>↑</kbd> / <kbd>↓</kbd>                  | Move earlier / later by one snap increment |
-| A slot       | <kbd>←</kbd> / <kbd>→</kbd>                  | Move to the previous / next day            |
+| A slot       | <kbd>←</kbd> / <kbd>→</kbd>                  | Move one day column left / right           |
 | A slot       | <kbd>Shift</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd> | Resize from the end edge                   |
 | A slot       | <kbd>Delete</kbd> / <kbd>Backspace</kbd>     | Remove the slot                            |
 | A slot       | <kbd>Enter</kbd> / <kbd>Space</kbd>          | Fire `onSlotClick`                         |
@@ -147,7 +147,9 @@ earliest:
 ];
 ```
 
-This applies to every path: dragging, resizing, and keyboard edits. Treat the
+This applies to every path: dragging, resizing, and keyboard edits. Only the
+slot being edited is merged, never slots elsewhere in the week, and a merge that
+would exceed `maxSlotMinutes` is skipped. Treat the
 array `onSlotsChange` hands you as a **fresh statement of the week's
 availability**, not as a diff against what you passed in — reconciling it by id
 will lose merged slots.
