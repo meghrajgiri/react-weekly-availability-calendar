@@ -6,10 +6,10 @@ import type {
   CreateDrag,
   MoveDrag,
   ResizeDrag,
+  SnapMinutes,
 } from "./types";
 
-import { ROW_HEIGHT_PX } from "./constants";
-import { trackPointerGesture } from "./pointer-gesture";
+import { startPointerGesture, trackPointerGesture } from "./pointer-gesture";
 import { useLatestRef } from "./use-latest-ref";
 import {
   dayIndexFromClientX,
@@ -34,7 +34,8 @@ interface UseAvailabilityCalendarPointerHandlersParams {
   disabledDays: ReadonlySet<DayOfWeek>;
   minSlotMinutes: number;
   maxSlotMinutes: number;
-  snapMinutes: 10 | 30 | 60;
+  snapMinutes: SnapMinutes;
+  rowHeight: number;
   totalRows: number;
   orderedDays: DayOfWeek[];
   rowToMinutes: (rowIndex: number) => number;
@@ -59,6 +60,9 @@ interface UseAvailabilityCalendarPointerHandlersParams {
 /**
  * Hook that manages all pointer interactions: drag-to-create, resize, and move.
  * Handles pointer capture, touch scroll locking, and RAF-throttled ghost positioning.
+ *
+ * On touch, each of these starts after a short hold so that a swipe scrolls the
+ * calendar. See `startPointerGesture`.
  */
 export function useAvailabilityCalendarPointerHandlers({
   readOnly,
@@ -69,6 +73,7 @@ export function useAvailabilityCalendarPointerHandlers({
   minSlotMinutes,
   maxSlotMinutes,
   snapMinutes,
+  rowHeight,
   totalRows,
   orderedDays,
   rowToMinutes,
@@ -98,12 +103,19 @@ export function useAvailabilityCalendarPointerHandlers({
   // handlers every time the consumer passes a new `onSlotClick` identity.
   const onSlotClickRef = useLatestRef(onSlotClick);
 
+  /** Abandons the gesture in progress, including one still waiting on a hold. */
+  const stopGestureRef = useRef(() => {});
+
+  // Read by the touchmove listener below. A ref rather than the drag state, as
+  // the first touchmove can arrive before React has rendered the new state.
+  const touchScrollLockedRef = useRef(false);
+
   const lockCalendarTouchScroll = useCallback(() => {
-    calendarScrollRef.current?.style.setProperty("touch-action", "none");
+    touchScrollLockedRef.current = true;
   }, []);
 
   const unlockCalendarTouchScroll = useCallback(() => {
-    calendarScrollRef.current?.style.removeProperty("touch-action");
+    touchScrollLockedRef.current = false;
   }, []);
 
   const handleGridPointerDown = useCallback(
@@ -122,98 +134,99 @@ export function useAvailabilityCalendarPointerHandlers({
       const pointerId = e.pointerId;
       const startRow = clientYToRow(e.clientY, col);
 
-      lockCalendarTouchScroll();
+      const begin = () => {
+        lockCalendarTouchScroll();
 
-      try {
-        col.setPointerCapture(pointerId);
-      } catch {}
-
-      setDrag({
-        kind: "create",
-        dayOfWeek,
-        currentDayOfWeek: dayOfWeek,
-        startRow,
-        currentRow: startRow,
-        pointerId,
-        columnEl: col,
-      });
-
-      let stopGesture = () => {};
-
-      const endDrag = () => {
-        stopGesture();
-        unlockCalendarTouchScroll();
         try {
-          col.releasePointerCapture(pointerId);
+          col.setPointerCapture(pointerId);
         } catch {}
 
-        setDrag(null);
-      };
+        setDrag({
+          kind: "create",
+          dayOfWeek,
+          currentDayOfWeek: dayOfWeek,
+          startRow,
+          currentRow: startRow,
+          pointerId,
+          columnEl: col,
+        });
 
-      const onMove = (ev: PointerEvent) => {
-        ev.preventDefault();
-        const r = clientYToRow(ev.clientY, col);
-        const grid = daysGridRef.current;
-        const currentDay =
-          multiDayCreate && grid
-            ? dayIndexFromClientX(ev.clientX, grid, orderedDays)
-            : dayOfWeek;
-        setDrag((prev) =>
-          prev &&
-          prev.kind === "create" &&
-          prev.pointerId === pointerId &&
-          prev.dayOfWeek === dayOfWeek
-            ? { ...prev, currentRow: r, currentDayOfWeek: currentDay }
-            : prev
-        );
-      };
+        const endDrag = () => {
+          unlockCalendarTouchScroll();
+          try {
+            col.releasePointerCapture(pointerId);
+          } catch {}
 
-      const onUp = (ev: PointerEvent) => {
-        const row = clientYToRow(ev.clientY, col);
-        const low = Math.min(startRow, row);
-        const high = Math.max(startRow, row);
-        const startM = rowToMinutes(low);
-        // Clamp the gesture into the allowed range instead of discarding it:
-        // a flick shorter than the minimum grows, an over-long sweep trims.
-        const rawEnd = Math.min(endMinutes, rowToMinutes(high + 1));
-        const clamped = Math.min(
-          Math.max(rawEnd - startM, minSlotMinutes),
-          maxSlotMinutes
-        );
-        const endM = Math.min(endMinutes, startM + clamped);
-        if (endM > startM) {
+          setDrag(null);
+        };
+
+        const onMove = (ev: PointerEvent) => {
+          ev.preventDefault();
+          const r = clientYToRow(ev.clientY, col);
           const grid = daysGridRef.current;
-          const endDay =
+          const currentDay =
             multiDayCreate && grid
               ? dayIndexFromClientX(ev.clientX, grid, orderedDays)
               : dayOfWeek;
-          // Single-day drags still resolve to exactly [dayOfWeek].
-          const targetDays = daysBetween(dayOfWeek, endDay, orderedDays);
+          setDrag((prev) =>
+            prev &&
+            prev.kind === "create" &&
+            prev.pointerId === pointerId &&
+            prev.dayOfWeek === dayOfWeek
+              ? { ...prev, currentRow: r, currentDayOfWeek: currentDay }
+              : prev
+          );
+        };
 
-          const created: AvailabilitySlot[] = [];
-          for (const day of targetDays) {
-            // Skip days where the range collides; the rest still land, so a
-            // multi-day sweep is not lost to one blocked column.
-            if (!canPlaceRef.current(day, startM, endM)) continue;
-            created.push({
-              id: newTempAvailabilitySlotId(),
-              dayOfWeek: day,
-              startTime: minutesToHHmm(startM),
-              endTime: minutesToHHmm(endM),
-            });
-          }
+        const onUp = (ev: PointerEvent) => {
+          const row = clientYToRow(ev.clientY, col);
+          const low = Math.min(startRow, row);
+          const high = Math.max(startRow, row);
+          const startM = rowToMinutes(low);
+          // Clamp the gesture into the allowed range instead of discarding it:
+          // a flick shorter than the minimum grows, an over-long sweep trims.
+          const rawEnd = Math.min(endMinutes, rowToMinutes(high + 1));
+          const clamped = Math.min(
+            Math.max(rawEnd - startM, minSlotMinutes),
+            maxSlotMinutes
+          );
+          const endM = Math.min(endMinutes, startM + clamped);
+          if (endM > startM) {
+            const grid = daysGridRef.current;
+            const endDay =
+              multiDayCreate && grid
+                ? dayIndexFromClientX(ev.clientX, grid, orderedDays)
+                : dayOfWeek;
+            // Single-day drags still resolve to exactly [dayOfWeek].
+            const targetDays = daysBetween(dayOfWeek, endDay, orderedDays);
 
-          if (created.length > 0) {
-            const prev = slotsRef.current;
-            const next = mergeAdjacentSlots([...prev, ...created]);
-            slotsRef.current = next;
-            emitChange(prev, next);
+            const created: AvailabilitySlot[] = [];
+            for (const day of targetDays) {
+              // Skip days where the range collides; the rest still land, so a
+              // multi-day sweep is not lost to one blocked column.
+              if (!canPlaceRef.current(day, startM, endM)) continue;
+              created.push({
+                id: newTempAvailabilitySlotId(),
+                dayOfWeek: day,
+                startTime: minutesToHHmm(startM),
+                endTime: minutesToHHmm(endM),
+              });
+            }
+
+            if (created.length > 0) {
+              const prev = slotsRef.current;
+              const next = mergeAdjacentSlots([...prev, ...created]);
+              slotsRef.current = next;
+              emitChange(prev, next);
+            }
           }
-        }
-        endDrag();
+          endDrag();
+        };
+
+        return { onMove, onEnd: onUp, onCancel: endDrag };
       };
 
-      stopGesture = trackPointerGesture(pointerId, { onMove, onEnd: onUp });
+      stopGestureRef.current = startPointerGesture(e, begin);
     },
     [
       readOnly,
@@ -245,103 +258,107 @@ export function useAvailabilityCalendarPointerHandlers({
       ) as HTMLElement | null;
       if (!col) return;
 
-      lockCalendarTouchScroll();
-
       const pointerId = e.pointerId;
-      // Tracks whether the gesture actually changed anything, so a stray
-      // press on a handle does not trigger a merge of untouched slots.
-      let didResize = false;
-      try {
-        col.setPointerCapture(pointerId);
-      } catch {}
 
-      setDrag({
-        kind: "resize",
-        slotId: slot.id,
-        edge,
-        dayOfWeek: slot.dayOfWeek,
-        pointerId,
-        columnEl: col,
-      });
+      const begin = () => {
+        lockCalendarTouchScroll();
 
-      let stopGesture = () => {};
-
-      const endResize = () => {
-        stopGesture();
-        unlockCalendarTouchScroll();
+        // Tracks whether the gesture actually changed anything, so a stray
+        // press on a handle does not trigger a merge of untouched slots.
+        let didResize = false;
         try {
-          col.releasePointerCapture(pointerId);
+          col.setPointerCapture(pointerId);
         } catch {}
 
-        setDrag(null);
-      };
+        setDrag({
+          kind: "resize",
+          slotId: slot.id,
+          edge,
+          dayOfWeek: slot.dayOfWeek,
+          pointerId,
+          columnEl: col,
+        });
 
-      const onMove = (ev: PointerEvent) => {
-        ev.preventDefault();
-        const row = clientYToRow(ev.clientY, col);
-        const prev = slotsRef.current;
-        const current = prev.find((s) => s.id === slot.id);
-        if (!current) return;
-        let startM = hhmmToMinutes(current.startTime);
-        let endM = hhmmToMinutes(current.endTime);
+        const endResize = () => {
+          unlockCalendarTouchScroll();
+          try {
+            col.releasePointerCapture(pointerId);
+          } catch {}
 
-        if (edge === "start") {
-          let newStart = snapMinutesDown(
-            rowToMinutes(row),
-            snapMinutes,
-            startMinutes
-          );
-          newStart = Math.max(
-            startMinutes,
-            Math.min(newStart, endM - snapMinutes)
-          );
-          if (!canPlaceRef.current(slot.dayOfWeek, newStart, endM, slot.id)) {
-            return;
+          setDrag(null);
+        };
+
+        const onMove = (ev: PointerEvent) => {
+          ev.preventDefault();
+          const row = clientYToRow(ev.clientY, col);
+          const prev = slotsRef.current;
+          const current = prev.find((s) => s.id === slot.id);
+          if (!current) return;
+          let startM = hhmmToMinutes(current.startTime);
+          let endM = hhmmToMinutes(current.endTime);
+
+          if (edge === "start") {
+            let newStart = snapMinutesDown(
+              rowToMinutes(row),
+              snapMinutes,
+              startMinutes
+            );
+            newStart = Math.max(
+              startMinutes,
+              Math.min(newStart, endM - snapMinutes)
+            );
+            if (!canPlaceRef.current(slot.dayOfWeek, newStart, endM, slot.id)) {
+              return;
+            }
+            startM = newStart;
+          } else {
+            // `rowToMinutes` already returns a multiple of `snapMinutes`, so no
+            // further snapping is needed here.
+            let newEnd = rowToMinutes(row + 1);
+            newEnd = Math.min(endMinutes, newEnd);
+            newEnd = Math.max(newEnd, startM + snapMinutes);
+            newEnd = Math.min(endMinutes, newEnd);
+            if (!canPlaceRef.current(slot.dayOfWeek, startM, newEnd, slot.id)) {
+              return;
+            }
+            endM = newEnd;
           }
-          startM = newStart;
-        } else {
-          // `rowToMinutes` already returns a multiple of `snapMinutes`, so no
-          // further snapping is needed here.
-          let newEnd = rowToMinutes(row + 1);
-          newEnd = Math.min(endMinutes, newEnd);
-          newEnd = Math.max(newEnd, startM + snapMinutes);
-          newEnd = Math.min(endMinutes, newEnd);
-          if (!canPlaceRef.current(slot.dayOfWeek, startM, newEnd, slot.id)) {
-            return;
+
+          // Deliberately NOT merged here. Merging mid-drag can fold this slot
+          // into an adjacent one, and the merge keeps only the earliest slot's
+          // id — so the id this gesture is tracking would disappear and every
+          // subsequent pointermove would fail to find its subject, freezing the
+          // drag. Merging happens once, on pointerup.
+          const next = prev.map((s) =>
+            s.id === slot.id
+              ? {
+                  ...s,
+                  startTime: minutesToHHmm(startM),
+                  endTime: minutesToHHmm(endM),
+                }
+              : s
+          );
+          didResize = true;
+          slotsRef.current = next;
+          emitChange(prev, next);
+        };
+
+        const onUp = () => {
+          if (didResize) {
+            const beforeMerge = slotsRef.current;
+            const merged = mergeAdjacentSlots(beforeMerge);
+            slotsRef.current = merged;
+            emitChange(beforeMerge, merged);
           }
-          endM = newEnd;
-        }
+          endResize();
+        };
 
-        // Deliberately NOT merged here. Merging mid-drag can fold this slot
-        // into an adjacent one, and the merge keeps only the earliest slot's
-        // id — so the id this gesture is tracking would disappear and every
-        // subsequent pointermove would fail to find its subject, freezing the
-        // drag. Merging happens once, on pointerup.
-        const next = prev.map((s) =>
-          s.id === slot.id
-            ? {
-                ...s,
-                startTime: minutesToHHmm(startM),
-                endTime: minutesToHHmm(endM),
-              }
-            : s
-        );
-        didResize = true;
-        slotsRef.current = next;
-        emitChange(prev, next);
+        // Resizing emits as it goes, so there is nothing to discard on a cancel:
+        // settle what the user already sees.
+        return { onMove, onEnd: onUp, onCancel: onUp };
       };
 
-      const onUp = () => {
-        if (didResize) {
-          const beforeMerge = slotsRef.current;
-          const merged = mergeAdjacentSlots(beforeMerge);
-          slotsRef.current = merged;
-          emitChange(beforeMerge, merged);
-        }
-        endResize();
-      };
-
-      stopGesture = trackPointerGesture(pointerId, { onMove, onEnd: onUp });
+      stopGestureRef.current = startPointerGesture(e, begin);
     },
     [
       readOnly,
@@ -374,10 +391,8 @@ export function useAvailabilityCalendarPointerHandlers({
         const pointerDownClientX = e.clientX;
         const pointerDownClientY = e.clientY;
         let didMove = false;
-        // Declared here because this branch returns before the drag path's own.
-        let stopGesture = () => {};
 
-        stopGesture = trackPointerGesture(pointerId, {
+        stopGestureRef.current = trackPointerGesture(pointerId, {
           onMove: (ev) => {
             if (didMove) return;
             const dx = ev.clientX - pointerDownClientX;
@@ -387,7 +402,6 @@ export function useAvailabilityCalendarPointerHandlers({
             }
           },
           onEnd: (ev) => {
-            stopGesture();
             if (!didMove && onSlotClickRef.current) {
               onSlotClickRef.current(slot, ev);
             }
@@ -409,8 +423,6 @@ export function useAvailabilityCalendarPointerHandlers({
       ) as HTMLElement | null;
       if (!col) return;
 
-      lockCalendarTouchScroll();
-
       const slotEl = e.currentTarget as HTMLElement;
       const slotRect = slotEl.getBoundingClientRect();
       const grabOffsetY = e.clientY - slotRect.top;
@@ -421,162 +433,171 @@ export function useAvailabilityCalendarPointerHandlers({
       const initialEndM = hhmmToMinutes(slot.endTime);
       const pointerDownClientX = e.clientX;
       const pointerDownClientY = e.clientY;
-      let didMove = false;
 
-      try {
-        col.setPointerCapture(pointerId);
-      } catch {}
+      const begin = () => {
+        lockCalendarTouchScroll();
+        let didMove = false;
 
-      movePendingPointerRef.current = { x: e.clientX, y: e.clientY };
-      setMovePointerWorld({ x: e.clientX, y: e.clientY });
-
-      setDrag({
-        kind: "move",
-        slotId: slot.id,
-        dayOfWeek: slot.dayOfWeek,
-        pointerId,
-        columnEl: col,
-        initialStartM,
-        initialEndM,
-        grabOffsetX,
-        grabOffsetY,
-        widthPx: slotRect.width,
-        heightPx: slotRect.height,
-      });
-
-      // Scoped to this calendar's own grid: a document-wide query would also
-      // restyle any other <AvailabilityCalendar> mounted on the page.
-      const dayColumnEls = (): HTMLElement[] =>
-        Array.from(
-          daysGridRef.current?.querySelectorAll<HTMLElement>(
-            "[data-day-column-body]"
-          ) ?? []
-        );
-
-      const cal = calendarContainerRef.current;
-      if (cal) cal.style.cursor = "grabbing";
-      for (const el of dayColumnEls()) {
-        el.style.cursor = "grabbing";
-      }
-
-      let stopGesture = () => {};
-
-      const flushMoveGhostRaf = () => {
-        if (moveGhostRafRef.current !== null) {
-          cancelAnimationFrame(moveGhostRafRef.current);
-          moveGhostRafRef.current = null;
-        }
-      };
-
-      const endMove = () => {
-        flushMoveGhostRaf();
-        movePendingPointerRef.current = null;
-        setMovePointerWorld(null);
-        const calEl = calendarContainerRef.current;
-        if (calEl) calEl.style.removeProperty("cursor");
-        for (const el of dayColumnEls()) {
-          el.style.removeProperty("cursor");
-        }
-        stopGesture();
-        unlockCalendarTouchScroll();
         try {
-          col.releasePointerCapture(pointerId);
+          col.setPointerCapture(pointerId);
         } catch {}
 
-        setDrag(null);
-      };
-
-      const scheduleGhostPosition = (clientX: number, clientY: number) => {
-        movePendingPointerRef.current = { x: clientX, y: clientY };
-        if (moveGhostRafRef.current !== null) return;
-        moveGhostRafRef.current = requestAnimationFrame(() => {
-          moveGhostRafRef.current = null;
-          const p = movePendingPointerRef.current;
-          if (p) {
-            setMovePointerWorld({ x: p.x, y: p.y });
-          }
+        movePendingPointerRef.current = {
+          x: pointerDownClientX,
+          y: pointerDownClientY,
+        };
+        setMovePointerWorld({
+          x: pointerDownClientX,
+          y: pointerDownClientY,
         });
-      };
 
-      const commitPlacement = (clientX: number, clientY: number) => {
-        const grid = daysGridRef.current;
-        if (!grid) return;
+        setDrag({
+          kind: "move",
+          slotId: slot.id,
+          dayOfWeek: slot.dayOfWeek,
+          pointerId,
+          columnEl: col,
+          initialStartM,
+          initialEndM,
+          grabOffsetX,
+          grabOffsetY,
+          widthPx: slotRect.width,
+          heightPx: slotRect.height,
+        });
 
-        const firstBody = grid.querySelector("[data-day-column-body]");
-        if (!(firstBody instanceof HTMLElement)) return;
+        // Scoped to this calendar's own grid: a document-wide query would also
+        // restyle any other <AvailabilityCalendar> mounted on the page.
+        const dayColumnEls = (): HTMLElement[] =>
+          Array.from(
+            daysGridRef.current?.querySelectorAll<HTMLElement>(
+              "[data-day-column-body]"
+            ) ?? []
+          );
 
-        const bodyTop = firstBody.getBoundingClientRect().top;
-        const newDay = dayIndexFromClientX(clientX, grid, orderedDays);
-        const dur = initialEndM - initialStartM;
-
-        const desiredSlotTop = clientY - grabOffsetY;
-        let row = Math.floor((desiredSlotTop - bodyTop) / ROW_HEIGHT_PX);
-        row = Math.max(0, Math.min(totalRows - 1, row));
-
-        const gridRange = endMinutes - startMinutes;
-        const clampedDur = Math.min(dur, gridRange);
-
-        let newStartM = rowToMinutes(row);
-        let newEndM = newStartM + clampedDur;
-
-        if (newEndM > endMinutes) {
-          newEndM = endMinutes;
-          newStartM = newEndM - clampedDur;
-        }
-        if (newStartM < startMinutes) {
-          newStartM = startMinutes;
-          newEndM = newStartM + clampedDur;
+        const cal = calendarContainerRef.current;
+        if (cal) cal.style.cursor = "grabbing";
+        for (const el of dayColumnEls()) {
+          el.style.cursor = "grabbing";
         }
 
-        if (!canPlaceRef.current(newDay, newStartM, newEndM, slot.id)) {
-          return;
-        }
-
-        const prev = slotsRef.current;
-        const next = mergeAdjacentSlots(
-          prev.map((s) =>
-            s.id === slot.id
-              ? {
-                  ...s,
-                  dayOfWeek: newDay,
-                  startTime: minutesToHHmm(newStartM),
-                  endTime: minutesToHHmm(newEndM),
-                }
-              : s
-          )
-        );
-        slotsRef.current = next;
-        emitChange(prev, next);
-      };
-
-      const onMove = (ev: PointerEvent) => {
-        ev.preventDefault();
-        if (!didMove) {
-          const dx = ev.clientX - pointerDownClientX;
-          const dy = ev.clientY - pointerDownClientY;
-          if (dx * dx + dy * dy > CLICK_MOVEMENT_THRESHOLD_PX ** 2) {
-            didMove = true;
+        const flushMoveGhostRaf = () => {
+          if (moveGhostRafRef.current !== null) {
+            cancelAnimationFrame(moveGhostRafRef.current);
+            moveGhostRafRef.current = null;
           }
-        }
-        scheduleGhostPosition(ev.clientX, ev.clientY);
+        };
+
+        const endMove = () => {
+          flushMoveGhostRaf();
+          movePendingPointerRef.current = null;
+          setMovePointerWorld(null);
+          const calEl = calendarContainerRef.current;
+          if (calEl) calEl.style.removeProperty("cursor");
+          for (const el of dayColumnEls()) {
+            el.style.removeProperty("cursor");
+          }
+          unlockCalendarTouchScroll();
+          try {
+            col.releasePointerCapture(pointerId);
+          } catch {}
+
+          setDrag(null);
+        };
+
+        const scheduleGhostPosition = (clientX: number, clientY: number) => {
+          movePendingPointerRef.current = { x: clientX, y: clientY };
+          if (moveGhostRafRef.current !== null) return;
+          moveGhostRafRef.current = requestAnimationFrame(() => {
+            moveGhostRafRef.current = null;
+            const p = movePendingPointerRef.current;
+            if (p) {
+              setMovePointerWorld({ x: p.x, y: p.y });
+            }
+          });
+        };
+
+        const commitPlacement = (clientX: number, clientY: number) => {
+          const grid = daysGridRef.current;
+          if (!grid) return;
+
+          const firstBody = grid.querySelector("[data-day-column-body]");
+          if (!(firstBody instanceof HTMLElement)) return;
+
+          const bodyTop = firstBody.getBoundingClientRect().top;
+          const newDay = dayIndexFromClientX(clientX, grid, orderedDays);
+          const dur = initialEndM - initialStartM;
+
+          const desiredSlotTop = clientY - grabOffsetY;
+          let row = Math.floor((desiredSlotTop - bodyTop) / rowHeight);
+          row = Math.max(0, Math.min(totalRows - 1, row));
+
+          const gridRange = endMinutes - startMinutes;
+          const clampedDur = Math.min(dur, gridRange);
+
+          let newStartM = rowToMinutes(row);
+          let newEndM = newStartM + clampedDur;
+
+          if (newEndM > endMinutes) {
+            newEndM = endMinutes;
+            newStartM = newEndM - clampedDur;
+          }
+          if (newStartM < startMinutes) {
+            newStartM = startMinutes;
+            newEndM = newStartM + clampedDur;
+          }
+
+          if (!canPlaceRef.current(newDay, newStartM, newEndM, slot.id)) {
+            return;
+          }
+
+          const prev = slotsRef.current;
+          const next = mergeAdjacentSlots(
+            prev.map((s) =>
+              s.id === slot.id
+                ? {
+                    ...s,
+                    dayOfWeek: newDay,
+                    startTime: minutesToHHmm(newStartM),
+                    endTime: minutesToHHmm(newEndM),
+                  }
+                : s
+            )
+          );
+          slotsRef.current = next;
+          emitChange(prev, next);
+        };
+
+        const onMove = (ev: PointerEvent) => {
+          ev.preventDefault();
+          if (!didMove) {
+            const dx = ev.clientX - pointerDownClientX;
+            const dy = ev.clientY - pointerDownClientY;
+            if (dx * dx + dy * dy > CLICK_MOVEMENT_THRESHOLD_PX ** 2) {
+              didMove = true;
+            }
+          }
+          scheduleGhostPosition(ev.clientX, ev.clientY);
+        };
+
+        const onUp = (ev: PointerEvent) => {
+          if (didMove) {
+            const last = movePendingPointerRef.current;
+            const cx = last?.x ?? ev.clientX;
+            const cy = last?.y ?? ev.clientY;
+            commitPlacement(cx, cy);
+          } else if (onSlotClickRef.current) {
+            // Pointer barely moved — treat as a click. Pass the native
+            // pointerup event so consumers get the actual click coordinates
+            // rather than the cached pointerdown event.
+            onSlotClickRef.current(slot, ev);
+          }
+          endMove();
+        };
+
+        return { onMove, onEnd: onUp, onCancel: endMove };
       };
 
-      const onUp = (ev: PointerEvent) => {
-        if (didMove) {
-          const last = movePendingPointerRef.current;
-          const cx = last?.x ?? ev.clientX;
-          const cy = last?.y ?? ev.clientY;
-          commitPlacement(cx, cy);
-        } else if (onSlotClickRef.current) {
-          // Pointer barely moved — treat as a click. Pass the native
-          // pointerup event so consumers get the actual click coordinates
-          // rather than the cached pointerdown event.
-          onSlotClickRef.current(slot, ev);
-        }
-        endMove();
-      };
-
-      stopGesture = trackPointerGesture(pointerId, { onMove, onEnd: onUp });
+      stopGestureRef.current = startPointerGesture(e, begin);
     },
     [
       readOnly,
@@ -584,6 +605,7 @@ export function useAvailabilityCalendarPointerHandlers({
       endMinutes,
       emitChange,
       rowToMinutes,
+      rowHeight,
       totalRows,
       orderedDays,
       lockCalendarTouchScroll,
@@ -596,22 +618,26 @@ export function useAvailabilityCalendarPointerHandlers({
 
   useEffect(() => {
     return () => {
+      stopGestureRef.current();
       if (moveGhostRafRef.current !== null) {
         cancelAnimationFrame(moveGhostRafRef.current);
       }
     };
   }, []);
 
+  // Holds the page still once a touch has become a drag. `touch-action` cannot
+  // do this: browsers read it when the finger lands, before we know whether the
+  // user is dragging. For the same reason the listener has to be in place
+  // already, since Safari ignores one added part-way through a touch.
   useEffect(() => {
-    if (drag === null) return;
+    const scroller = calendarScrollRef.current;
+    if (readOnly || !scroller) return;
     const blockScroll = (e: TouchEvent) => {
-      e.preventDefault();
+      if (touchScrollLockedRef.current && e.cancelable) e.preventDefault();
     };
-    document.addEventListener("touchmove", blockScroll, { passive: false });
-    return () => {
-      document.removeEventListener("touchmove", blockScroll);
-    };
-  }, [drag]);
+    scroller.addEventListener("touchmove", blockScroll, { passive: false });
+    return () => scroller.removeEventListener("touchmove", blockScroll);
+  }, [readOnly]);
 
   return {
     drag,

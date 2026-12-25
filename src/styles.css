@@ -218,7 +218,11 @@
 
 .ac-day-body {
   position: relative;
+  /* Holding a finger here starts a drag, so it must not also select text or
+     open the iOS callout. Safari still needs the prefix. */
+  -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
   /* Transparent so the shared gridline layer shows through. */
 }
 
@@ -292,9 +296,6 @@
 }
 .ac-day-body--grabbing {
   cursor: grabbing;
-}
-.ac-day-body--touch-none {
-  touch-action: none;
 }
 
 /* ─── Row grid lines ─── */
@@ -396,7 +397,6 @@
   color: var(--ac-accent-fg);
 }
 .ac-slot--interactive {
-  touch-action: none;
   cursor: grab;
 }
 .ac-slot--interactive:active {
@@ -480,28 +480,20 @@
   right: 0;
   z-index: 20;
   cursor: ns-resize;
-  touch-action: none;
 }
+/* Capped at a third of the slot, so a short one keeps a middle to grab. */
 .ac-slot-resize--start {
   top: 0;
-  min-height: 2.75rem;
-  padding-top: 0.75rem;
+  height: min(2.75rem, 33%);
 }
 .ac-slot-resize--end {
   bottom: 0;
-  min-height: 2.75rem;
-  padding-bottom: 0.75rem;
+  height: min(2.75rem, 33%);
 }
 @media (min-width: 768px) {
-  .ac-slot-resize--start {
-    min-height: 0;
-    padding-top: 0;
-    height: 10px;
-  }
+  .ac-slot-resize--start,
   .ac-slot-resize--end {
-    min-height: 0;
-    padding-bottom: 0;
-    height: 10px;
+    height: min(10px, 33%);
   }
 }
 

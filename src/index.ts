@@ -22,4 +22,5 @@ export type {
   DayOfWeek,
   SlotChanges,
   SlotRenderInfo,
+  SnapMinutes,
 } from "./types";

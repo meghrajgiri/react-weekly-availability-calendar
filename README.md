@@ -58,6 +58,16 @@ function App() {
 }
 ```
 
+## Touch
+
+| Gesture                          | Action                                    |
+| -------------------------------- | ----------------------------------------- |
+| Swipe                            | Scroll the calendar                       |
+| Tap empty space                  | Add a slot of the shortest allowed length |
+| Press and hold empty space, drag | Add a slot covering the range             |
+| Press and hold a slot, drag      | Move it, or resize it from an edge        |
+| Tap a slot                       | Fire `onSlotClick`                        |
+
 ## Keyboard
 
 The calendar is fully operable without a pointer.
@@ -184,6 +194,7 @@ from the TypeScript types, so it never drifts from the source:
 | ---------------- | ---------------------------------------------------------------------- |
 | **Required**     | `slots`, `onSlotsChange`, `snapMinutes`, `timeFormat`                  |
 | **Range**        | `startHour`, `endHour` — show only the hours you schedule in           |
+| **Density**      | `rowHeight` — pixels per `snapMinutes` row, 24 by default              |
 | **Week**         | `startDay`, `dayLabelFormat`, `locale`, `gridLineStyle`                |
 | **Behaviour**    | `readOnly`, `multiDayCreate`, `onSlotClick`, `blockedSlots`            |
 | **Limits**       | `disabledDays`, `minSlotMinutes`, `maxSlotMinutes`                     |

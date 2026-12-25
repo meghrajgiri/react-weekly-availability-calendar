@@ -112,8 +112,30 @@ export function resolveHourRange(
   return { startMinutes: startHour * 60, endMinutes: endHour * 60 };
 }
 
-/** Height of each grid row in pixels. */
+/** Default height of each grid row in pixels. */
 export const ROW_HEIGHT_PX = 24;
+
+/**
+ * Height in pixels below which a slot uses its one-line layout. This is the
+ * room two lines of text need, so it does not vary with the row height.
+ */
+export const COMPACT_SLOT_BELOW_PX = 48;
+
+/**
+ * Validates `rowHeight`, falling back to the default and warning in
+ * development: a zero or negative height would collapse the grid and put
+ * division by zero into every pointer calculation.
+ */
+export function resolveRowHeight(rowHeight: number): number {
+  if (Number.isFinite(rowHeight) && rowHeight > 0) return rowHeight;
+  if (process.env.NODE_ENV !== "production") {
+    console.warn(
+      `[react-weekly-availability-calendar] Invalid rowHeight: ${rowHeight}. ` +
+        `Expected a positive number. Falling back to ${ROW_HEIGHT_PX}.`
+    );
+  }
+  return ROW_HEIGHT_PX;
+}
 
 /** Width ratio of the move ghost relative to the original slot. */
 export const MOVE_GHOST_WIDTH_RATIO = 0.8;

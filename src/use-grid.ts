@@ -1,17 +1,20 @@
 import { useCallback, useMemo } from "react";
 
-import { ROW_HEIGHT_PX } from "./constants";
 import { minutesToOffsetPx } from "./utils";
+
+import type { SnapMinutes } from "./types";
 
 /**
  * Hook that computes grid layout math based on the snap increment.
  * Provides row counts, row-to-minute conversions, and pointer-to-row mapping.
- * @param snapMinutes - Snap increment (10, 30, or 60 minutes).
+ * @param snapMinutes - Snap increment (10, 15, 30, or 60 minutes).
+ * @param rowHeight - Height of one row in pixels.
  */
 export function useCalendarGrid(
-  snapMinutes: 10 | 30 | 60,
+  snapMinutes: SnapMinutes,
   startMinutes: number,
-  endMinutes: number
+  endMinutes: number,
+  rowHeight: number
 ) {
   /** Total number of rows in the grid. */
   const totalRows = useMemo(
@@ -32,8 +35,8 @@ export function useCalendarGrid(
    */
   const minutesToPx = useCallback(
     (minutes: number) =>
-      minutesToOffsetPx(minutes, snapMinutes, ROW_HEIGHT_PX, startMinutes),
-    [snapMinutes, startMinutes]
+      minutesToOffsetPx(minutes, snapMinutes, rowHeight, startMinutes),
+    [snapMinutes, startMinutes, rowHeight]
   );
 
   /** Converts a pointer clientY position to a row index within a column element. */
@@ -41,10 +44,10 @@ export function useCalendarGrid(
     (clientY: number, columnEl: HTMLElement) => {
       const rect = columnEl.getBoundingClientRect();
       const y = clientY - rect.top;
-      const row = Math.floor(y / ROW_HEIGHT_PX);
+      const row = Math.floor(y / rowHeight);
       return Math.max(0, Math.min(totalRows - 1, row));
     },
-    [totalRows]
+    [totalRows, rowHeight]
   );
 
   return {
