@@ -181,8 +181,7 @@ export function AvailabilityCalendarGrid({
                         !inert &&
                           (drag?.kind === "move"
                             ? "ac-day-body--grabbing"
-                            : "ac-day-body--crosshair"),
-                        drag?.kind === "create" && "ac-day-body--touch-none"
+                            : "ac-day-body--crosshair")
                       )}
                       style={{ height: totalRows * rowHeight }}
                       onPointerDown={(e) => handleGridPointerDown(dayOfWeek, e)}

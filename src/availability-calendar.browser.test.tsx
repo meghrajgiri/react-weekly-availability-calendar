@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AvailabilityCalendar } from "./availability-calendar";
 import { ROW_HEIGHT_PX } from "./constants";
+import { TOUCH_HOLD_MS } from "./pointer-gesture";
 import type {
   AvailabilityCalendarProps,
   AvailabilitySlot,
@@ -72,12 +73,17 @@ function rowPoint(col: Element, row: number, xFraction = 0.5) {
 
 type Point = { x: number; y: number };
 
-function pointer(type: string, at: Point, buttons: number) {
+function pointer(
+  type: string,
+  at: Point,
+  buttons: number,
+  pointerType = "mouse"
+) {
   return new PointerEvent(type, {
     clientX: at.x,
     clientY: at.y,
     pointerId: 1,
-    pointerType: "mouse",
+    pointerType,
     isPrimary: true,
     button: 0,
     buttons,
@@ -1211,5 +1217,133 @@ describe("row height", () => {
         .querySelector(`[data-slot-resize="${name}"]`)!
         .getBoundingClientRect();
     expect(edge("end").top - edge("start").bottom).toBeGreaterThan(3);
+  });
+});
+
+describe("touch", () => {
+  const touch = async (
+    target: EventTarget,
+    type: string,
+    at: Point,
+    buttons = 1
+  ) => {
+    target.dispatchEvent(pointer(type, at, buttons, "touch"));
+    await tick();
+  };
+  const hold = () => new Promise((r) => setTimeout(r, TOUCH_HOLD_MS + 50));
+  const slotA: AvailabilitySlot = {
+    id: "a",
+    dayOfWeek: 1,
+    startTime: "10:00",
+    endTime: "13:00",
+  };
+  /** Whether the calendar would stop the browser scrolling right now. */
+  const blocksScroll = () => {
+    const move = new Event("touchmove", { bubbles: true, cancelable: true });
+    columns()[1].dispatchEvent(move);
+    return move.defaultPrevented;
+  };
+
+  it("leaves a swipe to the browser and creates nothing — #37", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const monday = (await readyColumns())[1];
+    await touch(monday, "pointerdown", rowPoint(monday, 4));
+    await touch(document, "pointermove", rowPoint(monday, 3));
+    expect(blocksScroll()).toBe(false);
+    await touch(document, "pointercancel", rowPoint(monday, 3), 0);
+    await hold();
+    expect(document.querySelector(".ac-create-preview")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("creates a range after a hold, and stops the scroll", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const monday = (await readyColumns())[1];
+    await touch(monday, "pointerdown", rowPoint(monday, 0));
+    await hold();
+    expect(blocksScroll()).toBe(true);
+    await touch(document, "pointermove", rowPoint(monday, 2));
+    await touch(document, "pointerup", rowPoint(monday, 2), 0);
+    expect(onChange.mock.lastCall![0]).toMatchObject([
+      { dayOfWeek: 1, startTime: "09:00", endTime: "12:00" },
+    ]);
+    expect(blocksScroll()).toBe(false);
+  });
+
+  it("still creates one slot on a tap", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const monday = (await readyColumns())[1];
+    await touch(monday, "pointerdown", rowPoint(monday, 1));
+    await touch(document, "pointerup", rowPoint(monday, 1), 0);
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange.mock.lastCall![0]).toMatchObject([
+      { startTime: "10:00", endTime: "11:00" },
+    ]);
+  });
+
+  it("discards a create the browser cancels mid-drag", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const monday = (await readyColumns())[1];
+    await touch(monday, "pointerdown", rowPoint(monday, 0));
+    await hold();
+    await touch(document, "pointermove", rowPoint(monday, 2));
+    await touch(document, "pointercancel", rowPoint(monday, 2), 0);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.querySelector(".ac-create-preview")).toBeNull();
+  });
+
+  it("scrolls from a slot or its edge without changing it", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} initial={[slotA]} />);
+    const monday = (await readyColumns())[1];
+    for (const selector of [
+      "[data-availability-block]",
+      '[data-slot-resize="end"]',
+    ]) {
+      const el = document.querySelector(selector)!;
+      await touch(el, "pointerdown", rowPoint(monday, 3));
+      await touch(document, "pointermove", rowPoint(monday, 5));
+      await touch(document, "pointerup", rowPoint(monday, 6), 0);
+    }
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("moves a slot after a hold", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} initial={[slotA]} />);
+    const cols = await readyColumns();
+    const slot = document.querySelector("[data-availability-block]")!;
+    await touch(slot, "pointerdown", rowPoint(cols[1], 2));
+    await hold();
+    await touch(document, "pointermove", rowPoint(cols[2], 3));
+    await touch(document, "pointerup", rowPoint(cols[2], 3), 0);
+    expect(onChange.mock.lastCall![0]).toMatchObject([
+      { id: "a", dayOfWeek: 2, startTime: "11:00", endTime: "14:00" },
+    ]);
+  });
+
+  it("fires onSlotClick on a tap", async () => {
+    const onSlotClick = vi.fn();
+    render(<Harness onSlotClick={onSlotClick} initial={[slotA]} />);
+    const monday = (await readyColumns())[1];
+    const slot = document.querySelector("[data-availability-block]")!;
+    await touch(slot, "pointerdown", rowPoint(monday, 2));
+    await touch(document, "pointerup", rowPoint(monday, 2), 0);
+    expect(onSlotClick).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing if unmounted while waiting on a hold", async () => {
+    const onChange = vi.fn();
+    const screen = await render(<Harness onChange={onChange} />);
+    const monday = (await readyColumns())[1];
+    await touch(monday, "pointerdown", rowPoint(monday, 0));
+    await screen.unmount();
+    await hold();
+    await touch(document, "pointerup", { x: 5, y: 5 }, 0);
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

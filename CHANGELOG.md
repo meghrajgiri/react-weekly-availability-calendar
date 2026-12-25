@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `rowHeight` sets the height of a grid row in pixels. It defaults to 24, as
+  before. Lower it to show a long day compactly without losing a fine snap:
+  `snapMinutes={15} rowHeight={8}` fits 24 hours in 768px. (#36)
+- `snapMinutes` accepts `15`, and the `SnapMinutes` type is exported.
+
+### Changed
+
+- On touch, dragging now starts with a short press and hold. A tap still adds
+  a slot, and mouse behaviour is the same as before.
+- Resize handles take up at most a third of a slot's height, so short slots
+  can still be picked up and moved.
+
+### Fixed
+
+- The calendar is styled again. 1.5.2, 1.6.0 and 1.6.1 injected
+  `[object Object]` in place of the stylesheet. The build check meant to
+  catch this passed when it should not have, and has been corrected. (#35)
+- Swiping scrolls the calendar on touch devices instead of creating, moving
+  or resizing a slot. (#37)
+- A create or move that the browser cancels part-way is discarded rather than
+  saved.
+
 ## [1.6.1] - 2026-09-06
 
 ### Fixed
