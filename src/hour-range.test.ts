@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveHourRange } from "./constants";
+import { ROW_HEIGHT_PX, resolveHourRange, resolveRowHeight } from "./constants";
 import { minutesToOffsetPx, snapMinutesDown } from "./utils";
 
 afterEach(() => vi.restoreAllMocks());
@@ -89,5 +89,18 @@ describe("minutesToOffsetPx with a grid origin", () => {
 
   it("goes negative above the window, which is what clipping relies on", () => {
     expect(minutesToOffsetPx(480, 60, ROW, 540)).toBe(-24);
+  });
+});
+
+describe("resolveRowHeight", () => {
+  it("accepts any positive number", () => {
+    expect(resolveRowHeight(8)).toBe(8);
+    expect(resolveRowHeight(7.5)).toBe(7.5);
+  });
+
+  it.each([0, -4, NaN, Infinity])("falls back and warns for %s", (bad) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(resolveRowHeight(bad)).toBe(ROW_HEIGHT_PX);
+    expect(warn).toHaveBeenCalledOnce();
   });
 });

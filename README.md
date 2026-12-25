@@ -184,6 +184,7 @@ from the TypeScript types, so it never drifts from the source:
 | ---------------- | ---------------------------------------------------------------------- |
 | **Required**     | `slots`, `onSlotsChange`, `snapMinutes`, `timeFormat`                  |
 | **Range**        | `startHour`, `endHour` — show only the hours you schedule in           |
+| **Density**      | `rowHeight` — pixels per `snapMinutes` row, 24 by default              |
 | **Week**         | `startDay`, `dayLabelFormat`, `locale`, `gridLineStyle`                |
 | **Behaviour**    | `readOnly`, `multiDayCreate`, `onSlotClick`, `blockedSlots`            |
 | **Limits**       | `disabledDays`, `minSlotMinutes`, `maxSlotMinutes`                     |

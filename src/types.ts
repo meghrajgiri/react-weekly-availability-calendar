@@ -3,6 +3,9 @@ import type { CSSProperties, ReactNode } from "react";
 /** Days of the week: 0 = Sunday, 1 = Monday, ..., 6 = Saturday */
 export type DayOfWeek = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
+/** Supported grid increments, in minutes. */
+export type SnapMinutes = 10 | 15 | 30 | 60;
+
 export interface AvailabilitySlot {
   id: number | string;
   dayOfWeek: DayOfWeek;
@@ -165,7 +168,19 @@ export interface AvailabilityCalendarProps {
    * resize and keyboard step snaps to. Also the shortest slot the grid can
    * represent.
    */
-  snapMinutes: 10 | 30 | 60;
+  snapMinutes: SnapMinutes;
+  /**
+   * Height of one grid row in pixels (default: 24). A row spans `snapMinutes`,
+   * so an hour is `rowHeight * 60 / snapMinutes` pixels tall.
+   *
+   * Lower it to fit a long day into less space without giving up a fine snap:
+   * `snapMinutes={15} rowHeight={8}` shows 24 hours in 768px. Time labels need
+   * about 16px per hour to stay clear of each other, and very short rows are
+   * harder to hit precisely with a finger.
+   *
+   * Must be a positive number; anything else falls back to the default.
+   */
+  rowHeight?: number;
   /**
    * Clock format for the time gutter, slot labels and screen-reader
    * announcements. Combine with `locale` for locale-aware formatting.

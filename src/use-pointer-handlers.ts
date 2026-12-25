@@ -6,9 +6,9 @@ import type {
   CreateDrag,
   MoveDrag,
   ResizeDrag,
+  SnapMinutes,
 } from "./types";
 
-import { ROW_HEIGHT_PX } from "./constants";
 import { trackPointerGesture } from "./pointer-gesture";
 import { useLatestRef } from "./use-latest-ref";
 import {
@@ -34,7 +34,8 @@ interface UseAvailabilityCalendarPointerHandlersParams {
   disabledDays: ReadonlySet<DayOfWeek>;
   minSlotMinutes: number;
   maxSlotMinutes: number;
-  snapMinutes: 10 | 30 | 60;
+  snapMinutes: SnapMinutes;
+  rowHeight: number;
   totalRows: number;
   orderedDays: DayOfWeek[];
   rowToMinutes: (rowIndex: number) => number;
@@ -69,6 +70,7 @@ export function useAvailabilityCalendarPointerHandlers({
   minSlotMinutes,
   maxSlotMinutes,
   snapMinutes,
+  rowHeight,
   totalRows,
   orderedDays,
   rowToMinutes,
@@ -510,7 +512,7 @@ export function useAvailabilityCalendarPointerHandlers({
         const dur = initialEndM - initialStartM;
 
         const desiredSlotTop = clientY - grabOffsetY;
-        let row = Math.floor((desiredSlotTop - bodyTop) / ROW_HEIGHT_PX);
+        let row = Math.floor((desiredSlotTop - bodyTop) / rowHeight);
         row = Math.max(0, Math.min(totalRows - 1, row));
 
         const gridRange = endMinutes - startMinutes;
@@ -584,6 +586,7 @@ export function useAvailabilityCalendarPointerHandlers({
       endMinutes,
       emitChange,
       rowToMinutes,
+      rowHeight,
       totalRows,
       orderedDays,
       lockCalendarTouchScroll,

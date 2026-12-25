@@ -7,6 +7,7 @@ import {
   getDayLabel,
   getOrderedDays,
   resolveHourRange,
+  resolveRowHeight,
 } from "./constants";
 import { getRowTopBorderClassName } from "./row-styles";
 import { daysBetween, diffSlots, formatClock, formatClockIntl } from "./utils";
@@ -40,6 +41,7 @@ export function useAvailabilityCalendar({
   onSlotsChange,
   blockedSlots = NO_BLOCKED_SLOTS,
   snapMinutes,
+  rowHeight: requestedRowHeight = ROW_HEIGHT_PX,
   timeFormat,
   readOnly = false,
   startDay = 0,
@@ -73,8 +75,13 @@ export function useAvailabilityCalendar({
     [startHour, endHour]
   );
 
+  const rowHeight = useMemo(
+    () => resolveRowHeight(requestedRowHeight),
+    [requestedRowHeight]
+  );
+
   const { totalRows, rowToMinutes, minutesToPx, clientYToRow } =
-    useCalendarGrid(snapMinutes, startMinutes, endMinutes);
+    useCalendarGrid(snapMinutes, startMinutes, endMinutes, rowHeight);
 
   const orderedDays = useMemo(() => getOrderedDays(startDay), [startDay]);
 
@@ -119,6 +126,7 @@ export function useAvailabilityCalendar({
     minSlotMinutes: minDuration,
     maxSlotMinutes: maxDuration,
     snapMinutes,
+    rowHeight,
     totalRows,
     orderedDays,
     rowToMinutes,
@@ -218,11 +226,10 @@ export function useAvailabilityCalendar({
               drag.currentDayOfWeek,
               orderedDays
             ),
-            top: Math.min(drag.startRow, drag.currentRow) * ROW_HEIGHT_PX,
-            height:
-              (Math.abs(drag.currentRow - drag.startRow) + 1) * ROW_HEIGHT_PX,
+            top: Math.min(drag.startRow, drag.currentRow) * rowHeight,
+            height: (Math.abs(drag.currentRow - drag.startRow) + 1) * rowHeight,
           },
-    [drag, orderedDays]
+    [drag, orderedDays, rowHeight]
   );
 
   const moveGhostSlot =
@@ -236,6 +243,7 @@ export function useAvailabilityCalendar({
     () => ({
       readOnly,
       snapMinutes,
+      rowHeight,
       timeFormat,
       locale,
       formatTime,
@@ -303,6 +311,7 @@ export function useAvailabilityCalendar({
       slotTooltip,
       blockedSlotTooltip,
       renderSlot,
+      rowHeight,
       rowToMinutes,
       rowTopBorderClass,
       slots,

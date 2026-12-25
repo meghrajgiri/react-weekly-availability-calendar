@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { cn, slotColorVars } from "./cn";
 import {
   CALENDAR_HEADER_ROW_PX,
+  COMPACT_SLOT_BELOW_PX,
   MOVE_GHOST_WIDTH_RATIO,
-  ROW_HEIGHT_PX,
 } from "./constants";
 import {
   clampGhostToGridArea,
@@ -48,7 +48,7 @@ export function AvailabilityCalendarMoveGhost({
       const startLbl = formatTime(sm);
       const endLbl = formatTime(em);
       const slotHeight = drag.heightPx;
-      const isCompactSlot = slotHeight < ROW_HEIGHT_PX * 2;
+      const isCompactSlot = slotHeight < COMPACT_SLOT_BELOW_PX;
       const durationLabel = formatDurationLabel(dur);
       const ghostWidthPx = drag.widthPx * MOVE_GHOST_WIDTH_RATIO;
       const ghostInsetX = (drag.widthPx - ghostWidthPx) / 2;

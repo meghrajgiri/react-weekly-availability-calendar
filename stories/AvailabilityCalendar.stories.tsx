@@ -29,7 +29,11 @@ const meta = {
     onSlotsChange: () => {},
   },
   argTypes: {
-    snapMinutes: { control: { type: "inline-radio" }, options: [10, 30, 60] },
+    snapMinutes: {
+      control: { type: "inline-radio" },
+      options: [10, 15, 30, 60],
+    },
+    rowHeight: { control: { type: "range", min: 4, max: 60, step: 1 } },
     timeFormat: { control: { type: "inline-radio" }, options: ["12", "24"] },
     startDay: {
       control: { type: "select" },
@@ -94,6 +98,11 @@ export const WorkingHours: Story = {
 /** `snapMinutes` controls the grid increment and the smallest slot you can draw. */
 export const TenMinuteSnap: Story = {
   args: { slots, snapMinutes: 10, startHour: 9, endHour: 13 },
+};
+
+/** A full day at a fine snap, made compact with `rowHeight`. */
+export const CompactDay: Story = {
+  args: { slots, snapMinutes: 15, rowHeight: 8 },
 };
 
 /** Per-slot `color` overrides the theme for that slot only, ghost included. */

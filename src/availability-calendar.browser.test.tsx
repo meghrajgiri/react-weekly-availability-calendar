@@ -1142,3 +1142,74 @@ describe("tooltips", () => {
     expect(title).toContain("12:00");
   });
 });
+
+describe("row height", () => {
+  const compact = {
+    snapMinutes: 15,
+    rowHeight: 8,
+    startHour: 0,
+    endHour: 24,
+  } as const;
+  /** The pixel centre of an 8px row. */
+  const at = (col: Element, row: number) => {
+    const r = col.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + row * 8 + 4 };
+  };
+
+  it("fits a full day at a fifteen-minute snap", async () => {
+    render(<Harness {...compact} />);
+    const [col] = await readyColumns();
+    expect(col.getBoundingClientRect().height).toBe(96 * 8);
+    expect(
+      document.querySelector(".ac-gridlines")!.getBoundingClientRect().height
+    ).toBe(96 * 8);
+  });
+
+  it("creates on the row under the pointer", async () => {
+    const onChange = vi.fn();
+    render(<Harness {...compact} onChange={onChange} />);
+    const monday = (await readyColumns())[1];
+    // Row 5 is 01:15; row 8 ends at 02:15.
+    await drag(monday, at(monday, 5), at(monday, 8));
+    expect(onChange.mock.lastCall![0]).toMatchObject([
+      { dayOfWeek: 1, startTime: "01:15", endTime: "02:15" },
+    ]);
+  });
+
+  it("moves a slot to the row under the pointer", async () => {
+    const onChange = vi.fn();
+    render(
+      <Harness
+        {...compact}
+        onChange={onChange}
+        initial={[
+          { id: "a", dayOfWeek: 1, startTime: "02:00", endTime: "03:00" },
+        ]}
+      />
+    );
+    const monday = (await readyColumns())[1];
+    const slot = document.querySelector("[data-availability-block]")!;
+    expect(slot.getBoundingClientRect().height).toBe(32);
+    await drag(slot, at(monday, 10), at(monday, 15));
+    expect(onChange.mock.lastCall![0]).toMatchObject([
+      { id: "a", startTime: "03:15", endTime: "04:15" },
+    ]);
+  });
+
+  it("leaves room between the resize handles of a short slot", async () => {
+    render(
+      <Harness
+        {...compact}
+        initial={[
+          { id: "a", dayOfWeek: 1, startTime: "02:00", endTime: "02:30" },
+        ]}
+      />
+    );
+    await readyColumns();
+    const edge = (name: string) =>
+      document
+        .querySelector(`[data-slot-resize="${name}"]`)!
+        .getBoundingClientRect();
+    expect(edge("end").top - edge("start").bottom).toBeGreaterThan(3);
+  });
+});

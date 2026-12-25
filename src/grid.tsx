@@ -1,6 +1,6 @@
 import { XIcon } from "./icons";
 import { cn, slotColorVars } from "./cn";
-import { CALENDAR_HEADER_ROW_PX, ROW_HEIGHT_PX } from "./constants";
+import { CALENDAR_HEADER_ROW_PX, COMPACT_SLOT_BELOW_PX } from "./constants";
 import { formatDurationLabel, hhmmToMinutes } from "./utils";
 
 import type { DayOfWeek } from "./types";
@@ -28,6 +28,7 @@ export function AvailabilityCalendarGrid({
     daysGridRef,
     readOnly,
     drag,
+    rowHeight,
     totalRows,
     disabledDays,
     startMinutes,
@@ -89,7 +90,7 @@ export function AvailabilityCalendarGrid({
             />
             <div
               className="ac-time-body"
-              style={{ height: totalRows * ROW_HEIGHT_PX }}
+              style={{ height: totalRows * rowHeight }}
             >
               {timeLabels.map((label, i) =>
                 label ? (
@@ -97,8 +98,8 @@ export function AvailabilityCalendarGrid({
                     key={`time-label-${i}`}
                     className={cn("ac-time-label", cx?.timeLabel)}
                     style={{
-                      top: i * ROW_HEIGHT_PX,
-                      height: ROW_HEIGHT_PX,
+                      top: i * rowHeight,
+                      height: rowHeight,
                     }}
                   >
                     <span>{label}</span>
@@ -141,13 +142,13 @@ export function AvailabilityCalendarGrid({
               <div
                 className="ac-gridlines"
                 aria-hidden
-                style={{ height: totalRows * ROW_HEIGHT_PX }}
+                style={{ height: totalRows * rowHeight }}
               >
                 {Array.from({ length: totalRows }).map((_, i) => (
                   <div
                     key={i}
                     className={rowTopBorderClass(i)}
-                    style={{ top: i * ROW_HEIGHT_PX, height: 0 }}
+                    style={{ top: i * rowHeight, height: 0 }}
                   />
                 ))}
               </div>
@@ -183,7 +184,7 @@ export function AvailabilityCalendarGrid({
                             : "ac-day-body--crosshair"),
                         drag?.kind === "create" && "ac-day-body--touch-none"
                       )}
-                      style={{ height: totalRows * ROW_HEIGHT_PX }}
+                      style={{ height: totalRows * rowHeight }}
                       onPointerDown={(e) => handleGridPointerDown(dayOfWeek, e)}
                     >
                       {!inert && (
@@ -238,7 +239,7 @@ export function AvailabilityCalendarGrid({
                             <span
                               className={cn(
                                 "ac-blocked-label",
-                                h >= ROW_HEIGHT_PX * 2
+                                h >= COMPACT_SLOT_BELOW_PX
                                   ? "ac-blocked-label--sm"
                                   : "ac-blocked-label--xs"
                               )}
@@ -261,7 +262,7 @@ export function AvailabilityCalendarGrid({
                               className={cn("ac-blocked-slot", cx?.blockedSlot)}
                               style={{
                                 top,
-                                height: Math.max(h, ROW_HEIGHT_PX),
+                                height: Math.max(h, rowHeight),
                               }}
                             >
                               {renderBlockedSlot
@@ -289,8 +290,9 @@ export function AvailabilityCalendarGrid({
                           const dur = em - sm;
                           const startLbl = formatTime(sm);
                           const endLbl = formatTime(em);
-                          const slotHeight = Math.max(h, ROW_HEIGHT_PX);
-                          const isCompactSlot = slotHeight < ROW_HEIGHT_PX * 2;
+                          const slotHeight = Math.max(h, rowHeight);
+                          const isCompactSlot =
+                            slotHeight < COMPACT_SLOT_BELOW_PX;
                           const durationLabel = formatDurationLabel(dur);
 
                           const defaultContent = isCompactSlot ? (
