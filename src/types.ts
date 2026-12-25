@@ -137,9 +137,11 @@ export interface AvailabilityCalendarProps {
   slots: AvailabilitySlot[];
   /**
    * Called with the complete next set of slots whenever one is created, moved,
-   * resized or removed. Store the value and pass it back as `slots`.
+   * resized or removed. Store the value and pass it back as `slots`. A drag
+   * reports once, when it is released.
    *
-   * **Slots that touch or overlap are merged**, and a merge keeps the fields —
+   * **An edited slot is merged with any it touches or overlaps**, unless that
+   * would exceed `maxSlotMinutes`, and a merge keeps the fields —
    * including the `id` — of the slot that starts earliest. So dragging a slot
    * until it meets its neighbour returns *one* slot where there were two, and
    * the later slot's id is gone. If you key database rows off these ids, treat
@@ -320,6 +322,9 @@ export type ResizeDrag = {
   kind: "resize";
   slotId: number | string;
   edge: "start" | "end";
+  /** The range the slot would take if released now. */
+  startTime: string;
+  endTime: string;
   dayOfWeek: DayOfWeek;
   pointerId: number;
   columnEl: HTMLElement;
@@ -337,4 +342,6 @@ export type MoveDrag = {
   grabOffsetY: number;
   widthPx: number;
   heightPx: number;
+  /** Theme values read from the slot, for the ghost rendered outside the root. */
+  ghostStyle: CSSProperties;
 };

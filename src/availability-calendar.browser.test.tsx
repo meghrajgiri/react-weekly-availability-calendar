@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AvailabilityCalendar } from "./availability-calendar";
 import { ROW_HEIGHT_PX } from "./constants";
 import { TOUCH_HOLD_MS } from "./pointer-gesture";
+import { darkTheme } from "./themes";
+import { useAvailabilityHistory } from "./use-availability-history";
 import type {
   AvailabilityCalendarProps,
   AvailabilitySlot,
@@ -1345,5 +1347,369 @@ describe("touch", () => {
     await hold();
     await touch(document, "pointerup", { x: 5, y: 5 }, 0);
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("audit of 1.7.0", () => {
+  const slot = (
+    id: string,
+    dayOfWeek: AvailabilitySlot["dayOfWeek"],
+    startTime: string,
+    endTime: string
+  ): AvailabilitySlot => ({ id, dayOfWeek, startTime, endTime });
+  const block = (i = 0) =>
+    document.querySelectorAll<HTMLElement>("[data-availability-block]")[i];
+  const handle = (edge: "start" | "end") =>
+    document.querySelector(`[data-slot-resize="${edge}"]`)!;
+  /** A point on the element clear of the remove button. */
+  const on = (el: Element, yFraction = 0.5): Point => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 4, y: r.top + r.height * yFraction };
+  };
+  const by = (p: Point, dx: number, dy: number) => ({
+    x: p.x + dx,
+    y: p.y + dy,
+  });
+
+  describe("reporting edits", () => {
+    it("reports a resize once, however many moves it took", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          initial={[slot("a", 1, "10:00", "12:00")]}
+        />
+      );
+      await readyColumns();
+      const from = on(handle("end"));
+      await drag(handle("end"), from, by(from, 0, 48), 30);
+      expect(onChange).toHaveBeenCalledOnce();
+      expect(onChange.mock.lastCall![1].updated).toMatchObject([
+        { id: "a", endTime: "14:00" },
+      ]);
+    });
+
+    it("shows a resize while it is in progress", async () => {
+      render(<Harness initial={[slot("a", 1, "10:00", "12:00")]} />);
+      await readyColumns();
+      const from = on(handle("end"));
+      handle("end").dispatchEvent(pointer("pointerdown", from, 1));
+      document.dispatchEvent(pointer("pointermove", by(from, 0, 48), 1));
+      await tick();
+      expect(block().getBoundingClientRect().height).toBe(4 * ROW_HEIGHT_PX);
+      document.dispatchEvent(pointer("pointercancel", from, 0));
+      await tick();
+      expect(block().getBoundingClientRect().height).toBe(2 * ROW_HEIGHT_PX);
+    });
+
+    it("undoes a resize in one step", async () => {
+      function WithHistory() {
+        const { slots, onSlotsChange, undo, undoCount } =
+          useAvailabilityHistory([slot("a", 1, "10:00", "12:00")]);
+        return (
+          <div style={{ height: 700, width: 900 }}>
+            <button id="undo" onClick={undo}>
+              {undoCount}
+            </button>
+            <AvailabilityCalendar
+              slots={slots}
+              onSlotsChange={onSlotsChange}
+              snapMinutes={60}
+              timeFormat="24"
+            />
+          </div>
+        );
+      }
+      render(<WithHistory />);
+      await readyColumns();
+      const undo = document.querySelector<HTMLElement>("#undo")!;
+      const height = block().getBoundingClientRect().height;
+      const from = on(handle("end"));
+      await drag(handle("end"), from, by(from, 0, 48), 30);
+      expect(undo.textContent).toBe("1");
+      expect(block().getBoundingClientRect().height).toBe(height + 48);
+      undo.click();
+      await tick();
+      expect(block().getBoundingClientRect().height).toBe(height);
+    });
+
+    it("says nothing when a drag ends where it began", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          initial={[slot("a", 1, "10:00", "12:00")]}
+        />
+      );
+      await readyColumns();
+      const from = on(block());
+      block().dispatchEvent(pointer("pointerdown", from, 1));
+      for (const at of [by(from, 0, 60), from]) {
+        document.dispatchEvent(pointer("pointermove", at, 1));
+        await tick();
+      }
+      document.dispatchEvent(pointer("pointerup", from, 0));
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("forgets an edit the consumer turned down", async () => {
+      const onSlotsChange = vi.fn();
+      render(<Harness slots={[]} onSlotsChange={onSlotsChange} />);
+      const cols = await readyColumns();
+      await drag(cols[1], rowPoint(cols[1], 0), rowPoint(cols[1], 1));
+      await drag(cols[3], rowPoint(cols[3], 0), rowPoint(cols[3], 1));
+      expect(onSlotsChange).toHaveBeenCalledTimes(2);
+      expect(onSlotsChange.mock.lastCall![0]).toMatchObject([{ dayOfWeek: 3 }]);
+    });
+
+    it("does not merge past maxSlotMinutes", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          maxSlotMinutes={120}
+          initial={[slot("a", 1, "09:00", "11:00")]}
+        />
+      );
+      const cols = await readyColumns();
+      await drag(cols[1], rowPoint(cols[1], 2), rowPoint(cols[1], 3));
+      expect(onChange.mock.lastCall![0]).toMatchObject([
+        { startTime: "09:00", endTime: "11:00" },
+        { startTime: "11:00", endTime: "13:00" },
+      ]);
+    });
+
+    it("can still move a slot that is already over the limit", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          maxSlotMinutes={60}
+          initial={[slot("a", 1, "10:00", "13:00")]}
+        />
+      );
+      const cols = await readyColumns();
+      await drag(block(), on(block()), {
+        x: rowPoint(cols[3], 0).x,
+        y: on(block()).y,
+      });
+      expect(onChange.mock.lastCall![0]).toMatchObject([
+        { dayOfWeek: 3, startTime: "10:00", endTime: "13:00" },
+      ]);
+    });
+  });
+
+  describe("disabled days and keyboard", () => {
+    it("does not let a slot be dragged off a disabled day", async () => {
+      const onChange = vi.fn();
+      const onSlotClick = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          onSlotClick={onSlotClick}
+          disabledDays={[1]}
+          initial={[slot("a", 1, "12:00", "14:00")]}
+        />
+      );
+      const cols = await readyColumns();
+      await drag(block(), on(block()), rowPoint(cols[3], 4));
+      expect(onChange).not.toHaveBeenCalled();
+      await tap(block(), on(block()));
+      expect(onSlotClick).toHaveBeenCalledOnce();
+    });
+
+    it("keeps focus on a slot moved to another day", async () => {
+      render(<Harness initial={[slot("a", 1, "12:00", "14:00")]} />);
+      const cols = await readyColumns();
+      block().focus();
+      await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+      await tick();
+      expect(cols[3].contains(block())).toBe(true);
+      expect(document.activeElement).toBe(block());
+    });
+
+    it("moves focus on after a slot is removed", async () => {
+      render(
+        <Harness
+          initial={[
+            slot("a", 1, "09:00", "10:00"),
+            slot("b", 1, "12:00", "13:00"),
+          ]}
+        />
+      );
+      const cols = await readyColumns();
+      block(0).focus();
+      await userEvent.keyboard("{Delete}");
+      await tick();
+      expect(document.activeElement).toBe(block(0));
+      // From the remove button this time, leaving the day empty.
+      block(0).querySelector("button")!.focus();
+      await userEvent.keyboard("{Enter}");
+      await tick();
+      expect(block(0)).toBeUndefined();
+      expect(document.activeElement).toBe(
+        cols[1].querySelector("[data-add-slot]")
+      );
+    });
+
+    it("leaves keys typed inside a custom slot alone", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          initial={[slot("a", 1, "12:00", "15:00")]}
+          renderSlot={() => <input defaultValue="note" />}
+        />
+      );
+      await readyColumns();
+      const input = document.querySelector("input")!;
+      input.focus();
+      await userEvent.keyboard("{End}{Backspace}");
+      expect(input.value).toBe("not");
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("ignores browser shortcuts", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          initial={[slot("a", 1, "12:00", "14:00")]}
+        />
+      );
+      await readyColumns();
+      const key = new KeyboardEvent("keydown", {
+        key: "ArrowLeft",
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      block().dispatchEvent(key);
+      expect(key.defaultPrevented).toBe(false);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("landing where it was dropped", () => {
+    it("rounds a move to the nearest row", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          initial={[slot("a", 1, "12:00", "14:00")]}
+        />
+      );
+      const cols = await readyColumns();
+      const from = on(block());
+      const dx =
+        cols[2].getBoundingClientRect().left -
+        cols[1].getBoundingClientRect().left;
+      await drag(block(), from, by(from, dx, -5));
+      expect(onChange.mock.lastCall![0]).toMatchObject([
+        { dayOfWeek: 2, startTime: "12:00" },
+      ]);
+      const again = on(block());
+      await drag(block(), again, by(again, 0, 22));
+      expect(onChange.mock.lastCall![0]).toMatchObject([
+        { dayOfWeek: 2, startTime: "13:00" },
+      ]);
+    });
+
+    it("keeps an off-grid time when only the day changes", async () => {
+      const onChange = vi.fn();
+      render(
+        <Harness
+          onChange={onChange}
+          initial={[slot("a", 1, "12:25", "14:25")]}
+        />
+      );
+      const cols = await readyColumns();
+      await drag(block(), on(block()), {
+        x: rowPoint(cols[4], 0).x,
+        y: on(block()).y,
+      });
+      expect(onChange.mock.lastCall![0]).toMatchObject([
+        { dayOfWeek: 4, startTime: "12:25", endTime: "14:25" },
+      ]);
+    });
+
+    it("finds the right day on a right-to-left page", async () => {
+      const onChange = vi.fn();
+      render(
+        <div dir="rtl">
+          <Harness
+            onChange={onChange}
+            initial={[slot("a", 1, "12:00", "14:00")]}
+          />
+        </div>
+      );
+      const cols = await readyColumns();
+      await drag(block(), on(block()), {
+        x: rowPoint(cols[3], 0).x,
+        y: on(block()).y,
+      });
+      expect(onChange.mock.lastCall![0]).toMatchObject([{ dayOfWeek: 3 }]);
+      block().focus();
+      // Left points to the next day here.
+      await userEvent.keyboard("{ArrowLeft}");
+      expect(onChange.mock.lastCall![0]).toMatchObject([{ dayOfWeek: 4 }]);
+    });
+
+    it("fires onSlotClick wherever a short slot is clicked", async () => {
+      const onSlotClick = vi.fn();
+      render(
+        <Harness
+          onSlotClick={onSlotClick}
+          initial={[slot("a", 1, "12:00", "13:00")]}
+        />
+      );
+      await readyColumns();
+      for (const fraction of [0.15, 0.5, 0.85]) {
+        const at = on(block(), fraction);
+        await tap(document.elementFromPoint(at.x, at.y)!, at);
+      }
+      expect(onSlotClick).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("appearance", () => {
+    it("keeps the theme and font on the drag ghost", async () => {
+      render(
+        <Harness theme={darkTheme} initial={[slot("a", 1, "12:00", "14:00")]} />
+      );
+      await readyColumns();
+      const from = on(block());
+      const look = (el: Element) => {
+        const { backgroundColor, color, borderTopColor, fontFamily } =
+          getComputedStyle(el);
+        return { backgroundColor, color, borderTopColor, fontFamily };
+      };
+      const before = look(block());
+      block().dispatchEvent(pointer("pointerdown", from, 1));
+      document.dispatchEvent(pointer("pointermove", by(from, 20, 20), 1));
+      await tick();
+      expect(look(document.querySelector(".ac-move-ghost")!)).toEqual(before);
+      document.dispatchEvent(pointer("pointerup", from, 0));
+      await tick();
+    });
+
+    it("stays beneath the host page's own layers", async () => {
+      render(
+        <div>
+          <div
+            id="app-bar"
+            style={{
+              position: "fixed",
+              inset: "0 0 auto",
+              height: 30,
+              zIndex: 1,
+            }}
+          />
+          <Harness />
+        </div>
+      );
+      await readyColumns();
+      expect(document.elementFromPoint(300, 15)?.id).toBe("app-bar");
+    });
   });
 });

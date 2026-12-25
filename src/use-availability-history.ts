@@ -10,8 +10,8 @@ export interface UseAvailabilityHistoryOptions {
    * Maximum number of undo steps to retain. Older entries are dropped from the
    * bottom of the stack. Defaults to 50; pass `Infinity` to keep everything.
    *
-   * A single drag emits many `onSlotsChange` calls, so an unbounded stack grows
-   * quickly over a long editing session.
+   * Each entry holds a full copy of the slots array, so an unbounded stack grows
+   * over a long editing session.
    */
   limit?: number;
 }

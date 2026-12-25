@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import axe from "axe-core";
 
 import { AvailabilityCalendar } from "./availability-calendar";
+import { darkTheme } from "./themes";
 import type { AvailabilityCalendarProps, AvailabilitySlot } from "./types";
 
 /**
@@ -39,6 +40,11 @@ function Harness(props: Partial<AvailabilityCalendarProps>) {
 }
 
 async function violations(scope: Element) {
+  // The invisible resize handles overlap the slot labels, and axe reports the
+  // contrast of overlapped text as undecidable rather than as a failure.
+  for (const el of scope.querySelectorAll<HTMLElement>("[data-slot-resize]")) {
+    el.style.display = "none";
+  }
   const results = await axe.run(scope, {
     resultTypes: ["violations"],
     // Reported against the harness, not the component under test.
@@ -117,6 +123,24 @@ describe("axe", () => {
       <Harness
         onSlotClick={() => {}}
         renderSlot={(_s, info) => <span>{info.startLabel}</span>}
+      />
+    );
+    expect(await violations(await settled())).toEqual([]);
+  });
+
+  it("reports no violations with darkTheme", async () => {
+    render(
+      <Harness
+        theme={darkTheme}
+        disabledDays={[0]}
+        blockedSlots={[
+          {
+            dayOfWeek: 2,
+            startTime: "12:00",
+            endTime: "13:00",
+            label: "Lunch",
+          },
+        ]}
       />
     );
     expect(await violations(await settled())).toEqual([]);

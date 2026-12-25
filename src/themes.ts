@@ -23,7 +23,7 @@ export const darkTheme: CalendarTheme = {
   headerTextColor: "#f3f4f6",
   timeLabelColor: "#d1d5db",
   gridLineColor: "#374151",
-  slotBackground: "#3b82f6",
+  slotBackground: "#2563eb",
   slotTextColor: "#f3f4f6",
   slotBorderColor: "#1e40af",
   blockedBackground: "#6b7280",

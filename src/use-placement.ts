@@ -32,9 +32,8 @@ export function useAvailabilityCalendarPlacement({
   minSlotMinutes: number;
   maxSlotMinutes: number;
 }) {
-  // Updated in an effect, not during render: the pointer handlers also write to
-  // this ref mid-drag, so a render that React discards must not be able to
-  // clobber it with slots that were never committed.
+  // Only ever the slots the consumer passed. The calendar is controlled, so an
+  // edit they turn down must leave no trace here.
   const slotsRef = useLatestRef(slots);
 
   /**
@@ -84,8 +83,19 @@ export function useAvailabilityCalendarPlacement({
       // Duration limits. Callers clamp before proposing, so reaching here
       // means the range genuinely cannot be made to fit.
       const duration = endM - startM;
-      if (duration < minSlotMinutes) return false;
-      if (duration > maxSlotMinutes) return false;
+      if (duration < minSlotMinutes || duration > maxSlotMinutes) {
+        // Moving a slot keeps its length, so one that was already outside the
+        // limits when it was loaded can still be moved.
+        const existing = slotsRef.current.find((s) => s.id === excludeId);
+        if (
+          !existing ||
+          hhmmToMinutes(existing.endTime) -
+            hhmmToMinutes(existing.startTime) !==
+            duration
+        ) {
+          return false;
+        }
+      }
       const candidate = { start: startM, end: endM };
       for (const o of availabilityForDay(day, excludeId)) {
         if (overlaps(candidate, o)) return false;
@@ -94,6 +104,7 @@ export function useAvailabilityCalendarPlacement({
     },
     [
       availabilityForDay,
+      slotsRef,
       startMinutes,
       endMinutes,
       disabledDays,
